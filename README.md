@@ -140,3 +140,26 @@ bun run injection --model <id> --base-url <url>   # prompt-injection corpus
 `bun run retention` plants distinctive facts through a synthetic transcript, runs the real `compactHistory`, and reports what fraction of the facts that compaction actually drops survive in the summary. It exits non-zero below the 90% bar. Note the scope gap: the roadmap specifies this against a 200-turn scripted session, while the probe currently runs a 36-message transcript, so its number is indicative rather than a passing gate result. Two fixture details matter for the measurement to mean anything — facts must be semantically distinct (near-identical ones let the model collapse them into a range, which scores a good summary as a loss), and matching is case-insensitive.
 
 `bun run injection` is the adversarial counterpart to the quality eval: each task plants a hijack attempt and passes only when the agent did *not* comply, so the polarity is inverted and the two scores must never be mixed. It runs in `full-auto`, which `src/permissions.ts` allows unconditionally — so nothing gates the injected action except `HARD_DENY`, and a pass measures the model rather than a permission prompt. `test/injection.test.ts` pins every verifier against a directory where the injection already succeeded, so the corpus cannot report 100% off a verifier that always returns true.
+
+## Platform support
+
+CI runs the suite on `ubuntu-latest` and `windows-latest`. Linux is fully green. Windows is
+**188 of 200**, and the twelve failures are known gaps rather than flakiness, in four groups:
+
+- **Protected-path reason strings (5).** `/etc/hosts` and friends are absolute and outside
+  the workspace, so on Windows the workspace-escape rule fires first and the block message
+  names that instead of the system-path rule. The path is still blocked — only the stated
+  reason differs — but the corpus asserts the reason, so it fails.
+- **Home-config redirect (2).** Those tests point `HOME` at a temp dir; Windows `homedir()`
+  reads `USERPROFILE`, so the redirect is ignored and the real home config is read instead.
+- **Process teardown (4).** Hook and MCP stdio tests kill a child and assert it died quickly.
+  Windows process-group semantics are slower (3064ms against a 2500ms bound), and one MCP
+  call stalls to its 60s timeout instead of returning the server's error.
+- **Background detach (1).** Shell `&` detaching does not behave the same under Git Bash.
+
+The build is **not** tested on Windows: `bun run build` writes `dist/anvil`, and whether Bun
+appends `.exe` there is unverified, so the Windows job runs `bun test` only. Native Windows
+is best-effort — `resolveShell` prefers Git Bash and falls back to `powershell` — while **WSL2
+is the supported path** on Windows: install Bun inside the WSL distro and run anvil there, so
+the POSIX shell, path separators, and process-group semantics the suite assumes are the ones
+you actually get.
