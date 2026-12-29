@@ -1,6 +1,6 @@
 import { describe, test, expect, afterAll } from "bun:test";
 import { rm } from "node:fs/promises";
-import { Session, rebuildMessages, loadSessionEvents, newSessionId, forkSession } from "../src/session";
+import { Session, rebuildMessages, loadSessionEvents, newSessionId, forkSession, renderMarkdown } from "../src/session";
 import { PermissionEngine } from "../src/permissions";
 import { runTurn, type RunUi } from "../src/loop";
 import type { Config } from "../src/types";
@@ -107,6 +107,55 @@ describe("session", () => {
 
   test("loadSessionEvents on missing id returns []", async () => {
     expect(await loadSessionEvents("s-does-not-exist-xyz")).toEqual([]);
+  });
+});
+
+describe("secret redaction", () => {
+  // 20 chars after the prefix, so it clears the {16,} floor without being a real key.
+  const KEY = "sk-proj-A1b2C3d4E5f6G7h8I9j0";
+
+  test("a secret in tool output never reaches the JSONL", async () => {
+    const s = new Session();
+    made.push(s.id);
+    await s.init();
+    await s.append("tool_result", { tool_call_id: "t1", name: "read", content: `OPENAI_API_KEY=${KEY}` });
+    // Nested one level deeper, inside a tool_call argument string: redact() has to walk it.
+    await s.append("assistant", { text: "", tool_calls: [{ id: "c1", name: "bash", arguments: `{"command":"curl -H 'Bearer ${KEY}'"}` }] });
+
+    const raw = await Bun.file(s.path).text();
+    expect(raw).not.toContain(KEY);
+    expect(raw).toContain("[redacted]");
+    // The in-memory copy feeds /export and rebuildMessages, so it must be redacted too.
+    expect(JSON.stringify(s.events)).not.toContain(KEY);
+  });
+
+  test("ordinary prose is not collateral damage", async () => {
+    const s = new Session();
+    made.push(s.id);
+    await s.init();
+    const text = "review the risk- assessment and this task- note, then a short sk-abc";
+    await s.append("user", { text });
+    expect((await loadSessionEvents(s.id))[0].text).toBe(text);
+  });
+
+  test("an exported session is readable Markdown carrying no credential", async () => {
+    const s = new Session();
+    made.push(s.id);
+    await s.init();
+    await s.append("user", { text: "read the env" });
+    await s.append("assistant", { text: "", tool_calls: [{ id: "c1", name: "read", arguments: '{"path":".env"}' }] });
+    await s.append("tool_result", { tool_call_id: "c1", name: "read", content: `API_KEY=${KEY}\nPORT=3000` });
+    await s.append("permission", { tool: "read", subject: ".env", verdict: "allow", reason: "" });
+
+    const md = renderMarkdown(s.id, s.events);
+    expect(md).not.toContain(KEY);
+    expect(md).toContain("# session ");
+    expect(md).toContain("## you");
+    expect(md).toContain("read the env");
+    expect(md).toContain("### read");
+    expect(md).toContain("API_KEY=[redacted]");
+    expect(md).toContain("PORT=3000"); // the rest of the file survives alongside the secret
+    expect(md).toContain("*permission*");
   });
 });
 

@@ -3,7 +3,7 @@ import readline from "node:readline";
 import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
-import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession } from "./session";
+import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
 import { Renderer, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
@@ -200,7 +200,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       const [cmd, ...rest] = text.slice(1).split(/\s+/);
       const arg = rest.join(" ");
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
-      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents /init");
+      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init");
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; await session.init();
@@ -226,6 +226,14 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
         else { session = forked; renderer.status(`forked to ${session.id}`); }
       }
       else if (cmd === "session") console.log(session.path);
+      else if (cmd === "export") {
+        // The user supplies the path, so a bad one is the expected failure, not the edge case.
+        const target = arg || `anvil-${session.id}.md`;
+        try {
+          await Bun.write(target, renderMarkdown(session.id, session.events));
+          renderer.status(`exported ${session.events.length} events → ${target}`);
+        } catch (e: any) { renderer.error(`export failed: ${e.message}`); }
+      }
       else if (cmd === "mcp") {
         const names = [...toolByName.keys()].filter(n => n.startsWith("mcp__"));
         console.log(names.length ? `mcp tools:\n${names.join("\n")}` : "no MCP tools — add [mcp.servers.<name>] to ~/.anvil/config.toml");

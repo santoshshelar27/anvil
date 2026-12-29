@@ -45,9 +45,12 @@ echo "task" | anvil -p         read task from stdin
       --quiet              suppress streaming output
 ```
 
-REPL commands: `/help` `/exit` `/clear` `/model [id]` `/mode <m>` `/allow <pattern>` `/permissions` `/stats` `/session` `/mcp` `/agents`.
+REPL commands: `/help` `/exit` `/clear` `/model [id]` `/mode <m>` `/allow <pattern>` `/permissions` `/stats` `/session` `/export [path]` `/mcp` `/agents`.
 
 Sessions are append-only JSONL logs in `~/.anvil/sessions/`. Resume with `-c` or `--session <id>`.
+Credential-shaped strings (`sk-…`, `ghp_…`, `AKIA…`, `xox…`) are redacted at write time, so
+logs and `/export` Markdown are safe to share. Redaction is shape-based, not exhaustive —
+treat a log as sensitive until you have read it.
 
 ## Tools
 
@@ -125,7 +128,7 @@ Not yet: OS sandboxing (P3), MCP HTTP transport / resources / prompts, IDE integ
 ## Development
 
 ```bash
-bun test          # 200 unit tests, no network
+bun test          # 203 unit tests, no network
 bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
 bun run report        # per-task trend across past eval runs

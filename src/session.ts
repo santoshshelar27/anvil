@@ -15,6 +15,29 @@ export function newSessionId(): string {
 
 export type SessionEvent = { ts: string; type: string; [key: string]: any };
 
+// Credential shapes masked before they reach a log a human may later share. Deliberately
+// narrow: a broad pattern mangles ordinary tool output. The leading \b keeps "task-" and
+// "risk-" from matching; the lookahead lets a key end in "-" without losing the boundary.
+const SECRET = [
+  /\bsk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g, // OpenAI, Anthropic (sk-ant-…)
+  /\bgh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // GitHub tokens
+  /\bAKIA[0-9A-Z]{16}(?![0-9A-Z])/g, // AWS access key ids
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g, // Slack tokens
+];
+
+// Mask secrets at every depth. append() is the only write path, so this is the one place a
+// credential has to pass through on its way to disk.
+function redact(value: any): any {
+  if (typeof value === "string") return SECRET.reduce((s, re) => s.replace(re, "[redacted]"), value);
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const k of Object.keys(value)) out[k] = redact(value[k]);
+    return out;
+  }
+  return value;
+}
+
 export class Session {
   id: string;
   path: string;
@@ -36,7 +59,7 @@ export class Session {
   // Append-only JSONL log. Failures are swallowed: a broken session file must
   // never kill a running agent turn.
   async append(type: string, payload: Record<string, any> = {}): Promise<void> {
-    const ev: SessionEvent = { ts: new Date().toISOString(), type, ...payload };
+    const ev: SessionEvent = { ts: new Date().toISOString(), type, ...redact(payload) };
     this.events.push(ev);
     try {
       await appendFile(this.path, JSON.stringify(ev) + "\n");
@@ -121,4 +144,21 @@ export function rebuildMessages(events: SessionEvent[]): ChatMessage[] {
     }
   }
   return msgs;
+}
+
+// Events → readable Markdown for /export. Reads whatever append() stored, so a secret is
+// already gone by the time it gets here; export never re-reads the raw log.
+export function renderMarkdown(id: string, events: SessionEvent[]): string {
+  const out = [`# session ${id}`, ""];
+  for (const ev of events) {
+    if (ev.type === "user") out.push("## you", "", String(ev.text ?? ""), "");
+    else if (ev.type === "assistant") {
+      if (ev.text) out.push("## anvil", "", String(ev.text), "");
+      for (const t of ev.tool_calls ?? [])
+        out.push(`### ${t.name}`, "", "```json", String(t.arguments ?? "{}"), "```", "");
+    } else if (ev.type === "tool_result")
+      out.push(`#### ${ev.name ?? "tool"}`, "", "```", String(ev.content ?? ""), "```", "");
+    else out.push(`*${ev.type}*`, ""); // error, permission, compaction, …: named, not dumped
+  }
+  return out.join("\n");
 }
