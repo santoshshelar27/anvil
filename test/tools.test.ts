@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { toolByName, validateArgs, clearTodos, ToolError } from "../src/tools";
+import { toolByName, validateArgs, clearTodos, boundedWalk, ToolError } from "../src/tools";
 import type { ToolCtx } from "../src/types";
 
 let dir: string;
@@ -444,5 +444,34 @@ describe("validateArgs", () => {
   });
   test("extra keys allowed", () => {
     expect(validateArgs(params, { path: "a", bogus: 1 })).toBeNull();
+  });
+});
+
+describe("interruptible walking", () => {
+  test("glob and grep stop on an aborted signal, and still work on a live one", async () => {
+    await writeFile(path.join(dir, "a.txt"), "needle\n");
+    const ac = new AbortController();
+    ac.abort();
+    const abortedCtx: ToolCtx = { ...ctx, signal: ac.signal };
+    for (const [name, args] of [["glob", { pattern: "*" }], ["grep", { pattern: "needle" }]] as const) {
+      const err = await toolByName.get(name)!.execute(args, abortedCtx).then(() => null, (e: any) => e);
+      expect(err, name).toBeInstanceOf(ToolError);
+      expect(err.message).toBe("interrupted by user");
+    }
+    expect(await call("glob", { pattern: "*" })).toContain("a.txt");
+  });
+
+  test("a walk past its deadline fails with a model-visible error", async () => {
+    await writeFile(path.join(dir, "a.txt"), "needle\n");
+    const err = await (async () => {
+      try {
+        for await (const _f of boundedWalk(dir, ctx.signal, 0)) void _f;
+        return null;
+      } catch (e: any) {
+        return e;
+      }
+    })();
+    expect(err).toBeInstanceOf(ToolError);
+    expect(err.message).toContain("timed out");
   });
 });

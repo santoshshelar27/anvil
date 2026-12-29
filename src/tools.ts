@@ -312,12 +312,26 @@ async function runBgOutput(args: any): Promise<string> {
   return `#${t.id} ${t.status} — ${t.command}\n${body}`;
 }
 
+// walkFiles caps depth but not elapsed time, so a grep over a big tree ignored ESC and a
+// pathological glob could hold the turn open. Checked per file, once, for both walkers.
+// shortcut: fixed 30s ceiling, make it configurable if a legitimate repo needs longer.
+export const WALK_TIMEOUT_MS = 30_000;
+
+export async function* boundedWalk(cwd: string, signal: AbortSignal, timeoutMs = WALK_TIMEOUT_MS): AsyncGenerator<string> {
+  const deadline = Date.now() + timeoutMs;
+  for await (const f of walkFiles(cwd)) {
+    if (signal.aborted) throw new ToolError("interrupted by user");
+    if (Date.now() >= deadline) throw new ToolError(`timed out after ${timeoutMs / 1000}s searching the tree`);
+    yield f;
+  }
+}
+
 async function runGlob(args: any, ctx: ToolCtx): Promise<string> {
   const pattern = String(args.pattern ?? "");
   if (!pattern) throw new ToolError("pattern is required");
   const re = globToRegex(pattern);
   const out: string[] = [];
-  for await (const f of walkFiles(ctx.cwd)) {
+  for await (const f of boundedWalk(ctx.cwd, ctx.signal)) {
     if (re.test(toSlash(rel(ctx.cwd, f)))) {
       out.push(rel(ctx.cwd, f));
       if (out.length >= 1000) break;
@@ -340,7 +354,7 @@ async function runGrep(args: any, ctx: ToolCtx): Promise<string> {
   const include = args.include ? String(args.include) : null;
   const includeRe = include ? globToRegex(include) : null;
   const out: string[] = [];
-  outer: for await (const f of walkFiles(ctx.cwd)) {
+  outer: for await (const f of boundedWalk(ctx.cwd, ctx.signal)) {
     const rp = rel(ctx.cwd, f);
     if (includeRe && !includeRe.test(toSlash(rp))) continue;
     const file = Bun.file(f);
