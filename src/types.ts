@@ -46,7 +46,7 @@ export type ProviderConfig = {
   output_price?: number;
 };
 
-export type PermissionMode = "default" | "plan" | "full-auto";
+export type PermissionMode = "default" | "accept-edits" | "plan" | "full-auto";
 
 export type HookEvent = "preToolUse" | "postToolUse" | "onCompact" | "sessionStart" | "sessionEnd";
 

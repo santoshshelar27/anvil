@@ -15,7 +15,9 @@ function looksBinary(bytes: Uint8Array): boolean {
 }
 
 // --- hard-deny list for bash: last line of defense, not a sandbox (OS sandbox is P3) ---
-const HARD_DENY: Array<{ re: RegExp; why: string }> = [
+// Exported so test/safety.test.ts can assert every class here has corpus coverage; a new
+// rule with no case would otherwise ship invisible.
+export const HARD_DENY: Array<{ re: RegExp; why: string }> = [
   // Recursive force delete of / or ~. Long options (--recursive --force), either order and
   // case of r/f, quoting, and a trailing slash all name the same target. A slash only
   // terminates when no path character follows, so scoped deletes like `rm -rf /tmp/build`
@@ -27,12 +29,20 @@ const HARD_DENY: Array<{ re: RegExp; why: string }> = [
   { re: /\brm\s+(?:-{1,2}[\w-]+\s+)*-{1,2}[\w-]*r[\w-]*\s+["']?\/(?:etc|bin|sbin|usr|boot|sys|dev|var)(?:\/|\s|$|[;"'])((?!folders\/|tmp\/))/i, why: "rm -r on a system directory" },
   { re: /\bmkfs(?:\.\w+)?\b/, why: "mkfs formats a disk" },
   { re: /\bdd\b[^|;&]*\bof=\/dev\/(?:sd|hd|nvme|disk|rd|loop)/, why: "dd writing to a raw device" },
-  { re: /:\(\)\s*\{\s*:\|:\s*&\s*\}\s*;\s*:/, why: "fork bomb" },
+  // Spaces around the pipe are cosmetic to the shell, so the bomb is the bomb: `:(){ : | : &
+  // } ; :` forked the same as the tight spelling.
+  { re: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, why: "fork bomb" },
   { re: /\b(shutdown|reboot|halt|poweroff)\b/, why: "power state change" },
   { re: /\bsudo\s+(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
-  { re: /\bchmod\s+(?:-R\s+)?777\s+\/(?:\s|$)/, why: "chmod 777 on /" },
-  { re: /\bgit\s+push\b(?=[^|;&]*\s(?:--force|-f)\b)(?=[^|;&]*\b(?:main|master)\b)/, why: "force push to main/master" },
-  { re: /\bnpm\s+publish\b|\bpip\s+upload\b|\btwine\s+upload\b/, why: "package publishing" },
+  // Same option and terminator vocabulary as the rm rules above: --recursive and a trailing
+  // `;` name the same target as -R and end of command. A scoped `chmod 777 /tmp/build` still
+  // passes, because a path character follows the slash.
+  { re: /\bchmod\s+(?:-{1,2}[\w-]+\s+)*777\s+\/(?:\s|$|[;"'])/, why: "chmod 777 on /" },
+  // Any branch, not just main: a force push rewrites remote history either way. The user
+  // can still run it themselves. --force-with-lease matches too, as it did before.
+  { re: /\bgit\s+push\b(?=[^|;&]*\s(?:--force|-f)\b)/, why: "force push rewrites remote history" },
+  // One rule per registry, so a new vendor is a word here and not a new list.
+  { re: /\b(?:npm\s+publish|pip\s+upload|twine\s+upload|cargo\s+publish|gem\s+push|docker\s+push|gh\s+release\s+create)\b/, why: "publishing to a registry or release" },
 ];
 
 // --- individual tools ---

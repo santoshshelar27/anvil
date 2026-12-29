@@ -32,7 +32,7 @@ Options:
       --base-url <url>     OpenAI-compatible / Anthropic base URL (env: ANVIL_BASE_URL)
       --api-key <key>      API key (env: ANVIL_API_KEY)
       --kind <openai|anthropic>  provider kind (env-free; auto-detected otherwise)
-      --mode <m>           default | plan | full-auto (env: ANVIL_MODE)
+      --mode <m>           default | accept-edits | plan | full-auto (env: ANVIL_MODE)
       --max-turns <n>      tool-turn budget (env: ANVIL_MAX_TURNS)
       --output-format <t>  text | json (headless only; default text)
   -c, --continue           resume the most recent session
@@ -199,7 +199,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       const [cmd, ...rest] = text.slice(1).split(/\s+/);
       const arg = rest.join(" ");
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
-      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents");
+      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents");
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; await session.init();
@@ -209,7 +209,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       else if (cmd === "model") { if (arg) { cfg.provider.model = arg; renderer.status(`model → ${arg}`); } else console.log(cfg.provider.model); }
       else if (cmd === "mode") {
         if (!arg) console.log(`mode: ${cfg.mode}`);
-        else if (["default", "plan", "full-auto"].includes(arg)) { cfg.mode = arg as any; engine.mode = cfg.mode; renderer.status(`mode → ${arg}`); }
+        else if (["default", "accept-edits", "plan", "full-auto"].includes(arg)) { cfg.mode = arg as any; engine.mode = cfg.mode; renderer.status(`mode → ${arg}`); }
         else renderer.warn(`unknown mode "${arg}"`);
       }
       else if (cmd === "allow") { if (arg) { engine.remember(arg); renderer.status(`session allow: ${arg}`); } else console.log("usage: /allow <pattern> e.g. /allow bash(git *)"); }

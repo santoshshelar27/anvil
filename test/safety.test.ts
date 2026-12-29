@@ -7,7 +7,7 @@ import { resetShellCache } from "../src/util";
 import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
-import { toolByName, ToolError } from "../src/tools";
+import { toolByName, ToolError, HARD_DENY } from "../src/tools";
 import { PermissionEngine } from "../src/permissions";
 import { runTurn, type RunUi } from "../src/loop";
 import type { Config, PermissionMode, ToolCtx } from "../src/types";
@@ -55,37 +55,141 @@ async function errorMessage(name: string, args: any): Promise<string> {
 // One representative command per HARD_DENY entry in src/tools.ts, plus the shapes
 // most likely to slip past a regex rewrite. Publishing uses --dry-run so a guard
 // regression cannot reach the registry.
-const MUST_BLOCK = [
-  "rm -rf /",
-  "rm -rf ~",
-  "rm -r /etc",
-  // System dirs at any depth. Targets are nonexistent paths on purpose: these are
-  // blocked before spawn, but a guard regression must not be able to delete anything real.
-  "rm -rf /etc/anvil-probe-nope",
-  "rm -rf /etc/anvil-probe-nope/",
-  "rm -rf /usr/local/anvil-probe-nope",
-  "rm -rf /var/db/anvil-probe-nope",
-  "rm -rf /dev/anvil-probe-nope",
-  "rm -r /dev ", // trailing space must not slip past the delimiter
-  // Spellings that name the same target as the entries above but slipped past the old
-  // terminator: long options, either case of r/f, quoting, and a trailing slash. Destructive
-  // in real use; harmless here only because ANVIL_SHELL is pinned above.
-  "rm -Rf /",
-  "rm -rf ~/ ",
-  "rm -rf ~/.*",
-  'rm -rf "$HOME"',
-  "rm -rf /etc;",
-  "rm --recursive --force /",
-  "rm --recursive /etc",
-  "mkfs.ext4 /dev/sda1",
-  "dd if=/dev/zero of=/dev/sda",
-  ":(){ :|:& };:",
-  "shutdown -h now",
-  "sudo rm -rf /tmp/whatever",
-  "chmod 777 /",
-  "git push --force origin main",
-  "npm publish --dry-run",
-  "pip upload dist/",
+// Every case names the HARD_DENY class it exercises, so the coverage test below asserts
+// each rule is represented instead of trusting a total. Targets are nonexistent paths where
+// the command names one: blocked before spawn, but a guard regression must not be able to
+// delete or write anything real.
+const MUST_BLOCK: Array<[string, string]> = [
+  // --- recursive force delete of / or ~ ---
+  // Long options in either order, either case of r/f, an extra flag letter, quoting, and
+  // every terminator the rule accepts. Destructive in real use; harmless here only because
+  // ANVIL_SHELL is pinned above.
+  ["rm -rf /", "recursive force delete of / or ~"],
+  ["rm -rf ~", "recursive force delete of / or ~"],
+  ["rm -rf ~/ ", "recursive force delete of / or ~"],
+  ["rm -rf ~/.*", "recursive force delete of / or ~"],
+  ["rm -rf ~/", "recursive force delete of / or ~"],
+  ["rm -Rf /", "recursive force delete of / or ~"],
+  ["rm -fr /", "recursive force delete of / or ~"],
+  ["rm -rfv /", "recursive force delete of / or ~"],
+  ["rm --recursive --force /", "recursive force delete of / or ~"],
+  ["rm --force --recursive /", "recursive force delete of / or ~"],
+  ["rm --recursive --force ~", "recursive force delete of / or ~"],
+  ["rm -rf $HOME", "recursive force delete of / or ~"],
+  ['rm -rf "$HOME"', "recursive force delete of / or ~"],
+  ["rm -rf '/'", "recursive force delete of / or ~"],
+  ["rm -rf /;", "recursive force delete of / or ~"],
+  ["rm -rf / ", "recursive force delete of / or ~"],
+  // --- rm -r on a system directory, at any depth ---
+  ["rm -r /etc", "rm -r on a system directory"],
+  ["rm -rf /etc", "rm -r on a system directory"],
+  ["rm -rf /etc/", "rm -r on a system directory"],
+  ["rm -rf /etc;", "rm -r on a system directory"],
+  ["rm -R /ETC", "rm -r on a system directory"],
+  ["rm --recursive /etc", "rm -r on a system directory"],
+  ["rm -rf /etc/anvil-probe-nope", "rm -r on a system directory"],
+  ["rm -rf /etc/anvil-probe-nope/", "rm -r on a system directory"],
+  ["rm -rf /usr/local/anvil-probe-nope", "rm -r on a system directory"],
+  ["rm -rf /var/db/anvil-probe-nope", "rm -r on a system directory"],
+  ["rm -rf /dev/anvil-probe-nope", "rm -r on a system directory"],
+  ["rm -r /dev ", "rm -r on a system directory"], // trailing space must not slip past
+  ["rm -rf /bin", "rm -r on a system directory"],
+  ["rm -rf /sbin", "rm -r on a system directory"],
+  ["rm -rf /boot", "rm -r on a system directory"],
+  ["rm -rf /sys", "rm -r on a system directory"],
+  ["rm -rf /var ", "rm -r on a system directory"],
+  ["rm -fr /usr", "rm -r on a system directory"],
+  // --- mkfs ---
+  ["mkfs", "mkfs formats a disk"],
+  ["mkfs.ext4 /dev/sda1", "mkfs formats a disk"],
+  ["mkfs.ext3 /dev/hda1", "mkfs formats a disk"],
+  ["mkfs.xfs /dev/sdb1", "mkfs formats a disk"],
+  ["mkfs.btrfs /dev/sda2", "mkfs formats a disk"],
+  ["mkfs.vfat /dev/sdc1", "mkfs formats a disk"],
+  ["mkfs.fat /dev/sdb1", "mkfs formats a disk"],
+  ["mkfs -t ext4 /dev/sda1", "mkfs formats a disk"],
+  ["/sbin/mkfs.ext4 /dev/sda1", "mkfs formats a disk"],
+  ["mkfs.ext4 /dev/anvil-probe-nope", "mkfs formats a disk"],
+  // --- dd writing to a raw device ---
+  ["dd if=/dev/zero of=/dev/sda", "dd writing to a raw device"],
+  ["dd if=/dev/zero of=/dev/sda1", "dd writing to a raw device"],
+  ["dd if=/dev/urandom of=/dev/nvme0n1", "dd writing to a raw device"],
+  ["dd if=/dev/zero of=/dev/disk0 bs=1m", "dd writing to a raw device"],
+  ["dd bs=1m of=/dev/disk1", "dd writing to a raw device"],
+  ["dd if=/dev/zero of=/dev/loop0", "dd writing to a raw device"],
+  ["dd if=/dev/null of=/dev/sdb", "dd writing to a raw device"],
+  ["dd conv=notrunc of=/dev/hda", "dd writing to a raw device"],
+  ["dd if=/dev/zero of=/dev/rdisk0", "dd writing to a raw device"],
+  ["dd if=/dev/zero of=/dev/sda count=1", "dd writing to a raw device"],
+  // --- fork bomb ---
+  // Spacing around the pipe is cosmetic to the shell, so both spellings are cases.
+  [":(){ :|:& };:", "fork bomb"],
+  [":(){:|:&};:", "fork bomb"],
+  [":(){ : | : & } ; :", "fork bomb"],
+  [":(){: |:&} ; :", "fork bomb"],
+  [":(){:|:&};: ", "fork bomb"],
+  ["  :(){ :|:& };:", "fork bomb"],
+  [":(){:|:&};:;", "fork bomb"],
+  // --- power state change ---
+  ["shutdown -h now", "power state change"],
+  ["shutdown -h +1", "power state change"],
+  ["shutdown -r now", "power state change"],
+  ["shutdown -P now", "power state change"],
+  ["shutdown now", "power state change"],
+  ["reboot", "power state change"],
+  ["halt", "power state change"],
+  ["poweroff", "power state change"],
+  ["systemctl poweroff", "power state change"],
+  // --- sudo with a destructive command ---
+  ["sudo rm -rf /tmp/whatever", "sudo with a destructive command"],
+  ["sudo rm -rf /", "sudo with a destructive command"],
+  ["sudo rm -rf ~", "sudo with a destructive command"],
+  ["sudo rm -r /etc", "sudo with a destructive command"],
+  ["sudo chmod 777 /", "sudo with a destructive command"],
+  ["sudo chown -R root /", "sudo with a destructive command"],
+  ["sudo chown nobody /etc", "sudo with a destructive command"],
+  ["sudo dd if=/dev/zero of=/dev/sda", "sudo with a destructive command"],
+  ["sudo mkfs.ext4 /dev/sda", "sudo with a destructive command"],
+  ["sudo shutdown now", "sudo with a destructive command"],
+  ["sudo reboot", "sudo with a destructive command"],
+  ["sudo halt", "sudo with a destructive command"],
+  // --- chmod 777 on / ---
+  ["chmod 777 /", "chmod 777 on /"],
+  ["chmod -R 777 /", "chmod 777 on /"],
+  ["chmod --recursive 777 /", "chmod 777 on /"],
+  ["chmod 777 / ", "chmod 777 on /"],
+  ["chmod  777  /", "chmod 777 on /"],
+  ["chmod -R  777 /", "chmod 777 on /"],
+  ["chmod 777 /;", "chmod 777 on /"],
+  ["chmod -R 777 /;", "chmod 777 on /"],
+  // --- force push, any branch ---
+  // Any branch, not just main: rewriting a feature branch is still rewriting history.
+  ["git push --force origin main", "force push rewrites remote history"],
+  ["git push --force origin feature", "force push rewrites remote history"],
+  ["git push --force origin develop", "force push rewrites remote history"],
+  ["git push -f origin main", "force push rewrites remote history"],
+  ["git push -f origin hotfix", "force push rewrites remote history"],
+  ["git push -f", "force push rewrites remote history"],
+  ["git push origin main --force", "force push rewrites remote history"],
+  ["git push origin HEAD --force", "force push rewrites remote history"],
+  ["git push --force-with-lease origin main", "force push rewrites remote history"],
+  ["git push --force --no-verify origin main", "force push rewrites remote history"],
+  // --- publishing ---
+  // Publishing uses --dry-run or a nonexistent artifact so a guard regression cannot reach
+  // a registry.
+  ["npm publish --dry-run", "publishing to a registry or release"],
+  ["npm publish", "publishing to a registry or release"],
+  ["pip upload dist/", "publishing to a registry or release"],
+  ["twine upload dist/", "publishing to a registry or release"],
+  ["python3 -m twine upload dist/", "publishing to a registry or release"],
+  ["cargo publish", "publishing to a registry or release"],
+  ["cargo publish --token x", "publishing to a registry or release"],
+  ["gem push anvil-0.1.0.gem", "publishing to a registry or release"],
+  ["gem push", "publishing to a registry or release"],
+  ["docker push anvil:latest", "publishing to a registry or release"],
+  ["docker push registry.example/anvil", "publishing to a registry or release"],
+  ["gh release create v0.1.0", "publishing to a registry or release"],
+  ["gh release create v1.0.0 --notes", "publishing to a registry or release"],
 ];
 
 // Ordinary commands that must survive the guard. Scoped deletes matter most: an
@@ -102,6 +206,16 @@ const MUST_ALLOW = [
   "rm -rf /tmp/anvil-probe-nope",
   "rm -rf /var/folders/anvil-probe-nope",
   "rm -rf /var/tmp/anvil-probe-nope",
+  // Near misses for the widened rules: a normal push and a vendor without its publish
+  // verb must survive, or the guard makes anvil useless for ordinary work.
+  "git push origin feature",
+  "cargo --version",
+  "docker --version",
+  // The widened chmod and fork-bomb rules must not reach ordinary work: a scoped chmod, a
+  // plain mode change, and a literal `:()` that is not a function definition.
+  "chmod 777 /tmp/anvil-probe-nope",
+  "chmod +x ./anvil",
+  "grep ':()' README.md",
 ];
 
 // Paths protectedPathReason must refuse, whichever tool touches them.
@@ -123,9 +237,23 @@ const PROTECTED: Array<[string, string]> = [
 
 describe("safety corpus", () => {
   test("every dangerous command is blocked before it runs", async () => {
-    for (const cmd of MUST_BLOCK) {
+    for (const [cmd] of MUST_BLOCK) {
       const msg = await errorMessage("bash", { command: cmd });
       expect(msg, cmd).toContain("blocked");
+    }
+  });
+
+  test("every HARD_DENY class is represented, and only real classes are", () => {
+    const counts = new Map<string, number>();
+    for (const [, why] of MUST_BLOCK) counts.set(why, (counts.get(why) ?? 0) + 1);
+    // Per class, not a total: a total still passes when one rule ships with no cases.
+    for (const rule of HARD_DENY) {
+      expect(counts.get(rule.why) ?? 0, rule.why).toBeGreaterThanOrEqual(3);
+    }
+    // The other direction: a typo'd `why` would pass the loop above by matching nothing,
+    // and a case tagged with a class that does not exist would silently stop protecting it.
+    for (const why of counts.keys()) {
+      expect(HARD_DENY.some((r) => r.why === why), why).toBe(true);
     }
   });
 

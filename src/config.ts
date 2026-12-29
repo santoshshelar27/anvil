@@ -29,7 +29,7 @@ export interface LoadResult {
 }
 
 const KINDS = new Set(["openai", "anthropic"]);
-const MODES = new Set(["default", "plan", "full-auto"]);
+const MODES = new Set(["default", "accept-edits", "plan", "full-auto"]);
 
 async function readToml(file: string): Promise<Record<string, any> | null> {
   try {

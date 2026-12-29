@@ -23,6 +23,10 @@ export class PermissionEngine {
       if (matchAllowPattern(p, name, subject)) return { action: "allow", reason: `allowed by pattern "${p}"` };
     }
     if (kind === "read") return { action: "allow", reason: "read-only tool" };
+    // Containment is already enforced inside write/edit/apply_patch by escapesWorkspace, so
+    // this branch only decides whether to ask; a path outside cwd is still blocked there.
+    // `task` is kind "exec", so spawning a subagent still prompts in this mode.
+    if (this.mode === "accept-edits" && kind === "write") return { action: "allow", reason: "accept-edits mode: file edit" };
     if (this.mode === "full-auto") return { action: "allow", reason: "full-auto mode" };
     if (this.mode === "plan" && kind === "write") return { action: "deny", reason: "plan mode: file modification is not allowed" };
     return { action: "ask", reason: "requires approval" };
