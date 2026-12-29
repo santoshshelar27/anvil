@@ -6,6 +6,7 @@ import { Session, rebuildMessages, latestSessionId, loadSessionEvents } from "./
 import { Renderer, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
+import { applyContextWindow } from "./gateway";
 import { runHooks } from "./hooks";
 import { microCompactHistory } from "./compaction";
 import { clearTodos, addTools, toolByName } from "./tools";
@@ -282,6 +283,10 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   if (cfg.mode === "full-auto") console.error("note: full-auto mode — no OS sandbox yet (P3); destructive-command guardrails still apply.");
+
+  // Auto-compaction (loop.ts) needs a context window and config rarely sets one, so
+  // ask the server. No-op when configured; a cloud provider without base_url skips it.
+  await applyContextWindow(cfg.provider);
 
   // MCP servers (plan §320): stdio, tools only; each failure warns and skips.
   process.on("exit", killMcpServers); // before connecting: detached children must not outlive anvil, even on Ctrl-C mid-handshake

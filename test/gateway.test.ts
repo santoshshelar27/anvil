@@ -1,5 +1,5 @@
-import { describe, test, expect } from "bun:test";
-import { sseLines, parseOpenAIStream, parseAnthropicStream, openaiMessages, anthropicPayload, GatewayError } from "../src/gateway";
+import { describe, test, expect, afterEach } from "bun:test";
+import { sseLines, parseOpenAIStream, parseAnthropicStream, openaiMessages, anthropicPayload, GatewayError, applyContextWindow } from "../src/gateway";
 import type { GatewayEvent } from "../src/types";
 
 function streamFrom(text: string): ReadableStream<Uint8Array> {
@@ -154,5 +154,31 @@ describe("request builders", () => {
     expect(payload.stream).toBe(true);
     expect(payload.messages[1].content).toEqual([{ type: "tool_use", id: "c1", name: "read", input: { path: "a" } }]);
     expect(payload.messages[2].content[0]).toEqual({ type: "tool_result", tool_use_id: "c1", content: "AAA" });
+  });
+});
+
+describe("applyContextWindow", () => {
+  const real = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = real; });
+
+  test("fills context_window from /v1/models when config leaves it unset", async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ data: [{ id: "m", max_model_len: 32768 }] }), { status: 200 });
+    }) as any;
+    const provider: any = { kind: "openai", model: "m", base_url: "http://localhost:9" };
+    await applyContextWindow(provider);
+    expect(provider.context_window).toBe(32768);
+    expect(calls).toBe(1);
+  });
+
+  test("an explicit config wins and the server is never contacted", async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; return new Response("{}", { status: 200 }); }) as any;
+    const provider: any = { kind: "openai", model: "m", base_url: "http://localhost:9", context_window: 8192 };
+    await applyContextWindow(provider);
+    expect(provider.context_window).toBe(8192);
+    expect(calls).toBe(0); // the guard, not a swallowed fetch error, is what preserves this
   });
 });

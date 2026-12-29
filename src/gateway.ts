@@ -303,3 +303,11 @@ export async function probeModel(provider: ProviderConfig): Promise<{ model?: st
     return null;
   }
 }
+
+// Startup only: config rarely sets context_window, and loop.ts gates auto-compaction
+// on it, so compaction stays silently off unless the server is asked. No-op when set.
+export async function applyContextWindow(provider: ProviderConfig): Promise<void> {
+  if (provider.context_window) return;
+  const probed = await probeModel(provider);
+  if (probed?.context_window) provider.context_window = probed.context_window;
+}
