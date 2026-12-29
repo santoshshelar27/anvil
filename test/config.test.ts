@@ -44,7 +44,9 @@ console.log(JSON.stringify({ hooks: config.hooks, warned: warnings.some(w => w.i
     const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
 const { config, warnings } = await loadConfig({});
 console.log(JSON.stringify({ sandbox: config.sandbox, warned: warnings.some(w => w.includes("ignored outside")) }));`;
-    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: proj, env: { ...process.env, HOME: fakeHome }, stdout: "pipe", stderr: "pipe" });
+    // USERPROFILE as well as HOME: on Windows homedir() reads USERPROFILE, so a HOME-only
+    // fake home is never consulted and the test would measure nothing.
+    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: proj, env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome }, stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
     expect(out.sandbox).toBe("workspace"); // home wins; the repo's "off" did not downgrade it

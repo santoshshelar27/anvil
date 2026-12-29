@@ -11,7 +11,9 @@ describe("sandbox", () => {
     // /var/folders, which is a symlink into /private — an unresolved subpath silently
     // matches nothing and the blanket deny wins, failing *every* write.
     const profile = buildProfile(tmpdir());
-    expect(profile).toContain(realpathSync(tmpdir()));
+    // Compared in the form it appears in the profile: JSON.stringify escapes Windows
+    // backslashes, so the raw path is not the substring to look for there.
+    expect(profile).toContain(JSON.stringify(realpathSync(tmpdir())).slice(1, -1));
   });
 
   test("allows the broad default first, then denies, then re-allows writes last", () => {
