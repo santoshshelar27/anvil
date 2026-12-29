@@ -1,0 +1,61 @@
+# Anvil config example.
+# Copy to ~/.anvil/config.toml (global) or ./.anvil/config.toml (per-project).
+# Precedence: defaults < ~/.anvil/config.toml < ./.anvil/config.toml < env < CLI flags.
+#
+# NEVER commit real API keys — use env vars (ANVIL_API_KEY, SPLASH_API_KEY, ...)
+# or a keyring/secret manager. All values below are synthetic placeholders.
+
+[provider]
+kind = "openai"                # "openai" (OpenAI-compatible) or "anthropic"
+model = "your-model-id"        # e.g. a local Splash model id
+# small_model = "your-7b-id"   # cheap model on the same server for internal calls (compaction summaries); env: ANVIL_SMALL_MODEL
+base_url = "http://127.0.0.1:8000/v1"   # example local server; replace
+# api_key = "..."              # prefer env vars over putting keys in files
+# context_window = 131072      # enables auto-compaction at 85% of this window
+# max_output_tokens = 4096
+# input_price = 3.0            # USD per 1M input tokens — enables cost estimates
+# output_price = 15.0          # USD per 1M output tokens
+
+[permissions]
+mode = "default"               # "default" | "plan" | "full-auto"
+# Permission allow/deny patterns: "tool", "tool(glob)", or "tool(*)".
+# deny wins over allow; allow wins over mode. Reads are always allowed.
+allow = [
+  "bash(git status)",
+  "bash(git diff*)",
+  "bash(npm test*)",
+]
+deny = [
+  "bash(rm*)",
+]
+
+[budgets]
+max_turns = 50                 # tool-turn budget per run
+
+# Hooks: shell commands run on lifecycle events; JSON payload on stdin.
+# Home config only — [[hook]] entries in a project ./.anvil/config.toml are ignored.
+# Events: preToolUse | postToolUse | onCompact | sessionStart | sessionEnd
+# preToolUse: exit 2 denies (stderr = reason); exit 0 + {"args":{...}} on
+# stdout replaces tool args. Fail-closed for preToolUse, fail-open otherwise.
+# [[hook]]
+# event = "preToolUse"
+# matcher = "bash"             # optional tool name; omit = all tools
+# command = "~/.anvil/audit-bash.sh"
+# timeout = 10000              # ms; default 10000
+
+# MCP servers (stdio): tools register as mcp__<server>__<tool> and go through
+# the same permission engine (kind: exec). Home config only — a project
+# ./.anvil/config.toml cannot spawn servers (clone-and-open guard). HTTP
+# transport, resources and prompts are not implemented yet.
+# [mcp.servers.docs]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-everything"]
+# env = { EXAMPLE = "1" }      # optional extra environment
+# enabled = true               # false to skip without spawning
+
+# Subagents are markdown files, not config: ~/.anvil/agents/*.md (global) or
+# ./.anvil/agents/*.md (project, overriding a same-named global agent) are
+# exposed to the model through the `task` tool. Frontmatter: name (default:
+# filename), description, tools (comma-separated; default = read-only tools),
+# model ("small" for provider.small_model, or a literal model id). A child never
+# receives the `task` tool, so subagents cannot nest.

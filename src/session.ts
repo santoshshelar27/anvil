@@ -1,0 +1,102 @@
+import path from "node:path";
+import { homedir } from "node:os";
+import { appendFile, mkdir, readdir, stat } from "node:fs/promises";
+import type { ChatMessage, ToolCall } from "./types";
+
+export const SESSION_DIR = path.join(homedir(), ".anvil", "sessions");
+
+export function newSessionId(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `s-${stamp}-${rand}`;
+}
+
+export type SessionEvent = { ts: string; type: string; [key: string]: any };
+
+export class Session {
+  id: string;
+  path: string;
+  events: SessionEvent[] = [];
+
+  constructor(id?: string) {
+    this.id = id ?? newSessionId();
+    this.path = path.join(SESSION_DIR, `${this.id}.jsonl`);
+  }
+
+  async init(): Promise<void> {
+    try {
+      await mkdir(SESSION_DIR, { recursive: true });
+    } catch {
+      /* append() will surface nothing; sessions are best-effort */
+    }
+  }
+
+  // Append-only JSONL log. Failures are swallowed: a broken session file must
+  // never kill a running agent turn.
+  async append(type: string, payload: Record<string, any> = {}): Promise<void> {
+    const ev: SessionEvent = { ts: new Date().toISOString(), type, ...payload };
+    this.events.push(ev);
+    try {
+      await appendFile(this.path, JSON.stringify(ev) + "\n");
+    } catch {
+      /* best-effort */
+    }
+  }
+}
+
+export async function loadSessionEvents(id: string): Promise<SessionEvent[]> {
+  try {
+    const text = await Bun.file(path.join(SESSION_DIR, `${id}.jsonl`)).text();
+    const events: SessionEvent[] = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch {
+        /* skip corrupted line */
+      }
+    }
+    return events;
+  } catch {
+    return [];
+  }
+}
+
+export async function latestSessionId(): Promise<string | null> {
+  try {
+    const files = await readdir(SESSION_DIR);
+    let best: { id: string; mtime: number } | null = null;
+    for (const f of files) {
+      if (!f.endsWith(".jsonl")) continue;
+      const s = await stat(path.join(SESSION_DIR, f));
+      if (!best || s.mtimeMs > best.mtime) best = { id: f.slice(0, -".jsonl".length), mtime: s.mtimeMs };
+    }
+    return best?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Rebuild the chat history a resumed session would send to the model.
+export function rebuildMessages(events: SessionEvent[]): ChatMessage[] {
+  const msgs: ChatMessage[] = [];
+  for (const ev of events) {
+    if (ev.type === "user") {
+      msgs.push({ role: "user", content: ev.text });
+    } else if (ev.type === "assistant") {
+      const toolCalls: ToolCall[] = (ev.tool_calls ?? []).map((t: any) => ({
+        id: t.id,
+        name: t.name,
+        arguments: t.arguments ?? "{}",
+      }));
+      const msg: ChatMessage = { role: "assistant", content: ev.text ?? "" };
+      if (toolCalls.length) (msg as any).tool_calls = toolCalls;
+      msgs.push(msg);
+    } else if (ev.type === "tool_result") {
+      msgs.push({ role: "tool", tool_call_id: ev.tool_call_id, name: ev.name, content: ev.content });
+    }
+  }
+  return msgs;
+}

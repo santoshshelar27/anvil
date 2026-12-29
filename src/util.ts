@@ -1,0 +1,240 @@
+import path from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+
+// --- env ---
+
+// Provider credentials anvil loads from the environment (see config.ts: ANVIL_API_KEY,
+// SPLASH_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY). They must not reach a child process:
+// the bash tool's stdout becomes model context and session log, and MCP servers are
+// third-party code. A build or server that genuinely needs one can set it in its own env.
+// shortcut: a fixed list, so a future provider key added to config.ts must be added here too;
+// upgrade to a name-pattern filter if a credential ever leaks from an unlisted variable.
+const CREDENTIAL_ENV = ["ANVIL_API_KEY", "SPLASH_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+
+export function subprocessEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = { ...process.env };
+  for (const k of CREDENTIAL_ENV) delete env[k];
+  return Object.assign(env, extra);
+}
+
+// --- paths ---
+
+export function toSlash(p: string): string {
+  // shortcut: splits on backslash too, so a POSIX filename containing "\" would mis-split; fine for the paths anvil touches.
+  return p.split(/[\\/]/).join("/");
+}
+
+export function rel(cwd: string, p: string): string {
+  return path.relative(cwd, p) || ".";
+}
+
+// --- globs & permission patterns ---
+
+export function globToRegex(glob: string): RegExp {
+  let src = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      i++;
+      if (glob[i + 1] === "/") {
+        src += "(?:.*/)?"; // **/ matches zero or more directories
+        i++;
+      } else {
+        src += ".*";
+      }
+    } else if (c === "*") src += "[^/]*";
+    else if (c === "?") src += "[^/]";
+    else if ("\\^$+.()|[]{}".includes(c)) src += "\\" + c;
+    else src += c;
+  }
+  return new RegExp(`^${src}$`);
+}
+
+// Patterns look like `bash(git *)` or a bare tool name.
+export function matchAllowPattern(pattern: string, tool: string, subject: string): boolean {
+  const p = pattern.trim();
+  if (!p) return false;
+  const m = /^([A-Za-z_]+)\((.*)\)$/.exec(p);
+  if (!m) return p === tool;
+  if (m[1] !== tool) return false;
+  const g = m[2].trim();
+  if (g === "*") return true;
+  return globToRegex(g).test(subject) || globToRegex(g).test(toSlash(subject));
+}
+
+// --- text ---
+
+export function truncate(text: string, cap: number): string {
+  if (text.length <= cap) return text;
+  const removed = text.length - cap;
+  const head = Math.floor(cap * 0.7);
+  const tail = cap - head;
+  return text.slice(0, head) + `\n\n[... truncated ${removed} chars ...]\n\n` + text.slice(text.length - tail);
+}
+
+export function countOccurrences(text: string, sub: string): number {
+  if (!sub) return 0;
+  let n = 0;
+  let i = text.indexOf(sub);
+  while (i !== -1) {
+    n++;
+    i = text.indexOf(sub, i + sub.length);
+  }
+  return n;
+}
+
+export function fmtTokens(n: number): string {
+  if (!Number.isFinite(n)) return "?";
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
+  return String(n);
+}
+
+export const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+// --- file walking ---
+
+export const SKIP_DIRS = new Set([
+  ".git", "node_modules", "__pycache__", ".venv", "venv", ".cache",
+  ".next", ".nuxt", ".turbo", ".parcel-cache", "coverage", ".tox",
+]);
+
+// Root .gitignore only, basenames only (entries with "/" are directory-scoped
+// and would need per-dir matching; skipped rather than guessed at).
+export async function gitignoreBasenames(root: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  try {
+    const text = await Bun.file(path.join(root, ".gitignore")).text();
+    for (const line of text.split("\n")) {
+      const t = line.trim();
+      if (!t || t.startsWith("#") || t.startsWith("!") || t.includes("/")) continue;
+      names.add(t.replace(/\/$/, ""));
+    }
+  } catch {
+    /* no .gitignore */
+  }
+  return names;
+}
+
+export async function* walkFiles(root: string): AsyncGenerator<string> {
+  const ignore = await gitignoreBasenames(root);
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+  let count = 0;
+  while (queue.length) {
+    const { dir, depth } = queue.shift()!;
+    if (depth > 40) continue;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name) && !ignore.has(e.name)) {
+          queue.push({ dir: path.join(dir, e.name), depth: depth + 1 });
+        }
+      } else if (e.isFile()) {
+        if (ignore.has(e.name)) continue;
+        yield path.join(dir, e.name);
+        if (++count >= 50_000) return;
+      }
+    }
+  }
+}
+
+// --- safety ---
+
+export function protectedPathReason(p: string): string | null {
+  const direct = protectedPathCheck(p);
+  if (direct) return direct;
+  // path.resolve is lexical and does not follow symlinks, so a planted `link -> ~/.ssh`
+  // names a path outside every rule below while the OS reads or writes inside it. Resolve
+  // the nearest existing ancestor — a missing tail cannot be realpath'd on its own — and
+  // re-check the real path.
+  // shortcut: lexical against a symlink swapped in after this check; the P3 sandbox covers that.
+  let cur = p;
+  while (!existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+  try {
+    return protectedPathCheck(realpathSync(cur) + p.slice(cur.length));
+  } catch {
+    return null;
+  }
+}
+
+function protectedPathCheck(p: string): string | null {
+  // Collapse repeated slashes (//etc names /etc) and compare case-insensitively: macOS
+  // volumes are case-insensitive by default, so /ETC/hosts and //etc/hosts are the same file.
+  // shortcut: this also blocks case variants on case-sensitive Linux volumes, a false
+  // positive nobody can be relying on; upgrade if a real user reports one.
+  const s = toSlash(p).replace(/\/{2,}/g, "/").toLowerCase();
+  const segs = s.split("/");
+  if (segs.includes(".git")) return "inside .git directory";
+  const base = segs[segs.length - 1];
+  if (/^\.env($|.)/.test(base)) return "dotenv secret file";
+  const home = toSlash(homedir()).toLowerCase();
+  if (s.startsWith(home + "/")) {
+    const rest = s.slice(home.length + 1);
+    for (const d of [".ssh/", ".aws/", ".gnupg/", ".kube/", ".config/gcloud/", ".azure/"]) {
+      if (rest.startsWith(d)) return `credential directory ~/${d.replace(/\/$/, "")}`;
+    }
+  }
+  // /etc is a symlink to /private/etc on macOS, so both spellings name the same file.
+  if (/^\/(private\/)?(etc|bin|sbin|usr|dev|proc|sys)(\/|$)/.test(s)) return "system path";
+  if (/^\/(private\/)?(system|library)(\/|$)/.test(s)) return "macOS system path";
+  return null;
+}
+
+// --- shell ---
+
+let cachedShell: string | null = null;
+
+// Test seam only: ANVIL_SHELL is read once, so a suite that pins it needs the cache cleared
+// to scope the pin to itself instead of leaking it into every later suite.
+export function resetShellCache(): void {
+  cachedShell = null;
+}
+
+export function resolveShell(): string {
+  if (cachedShell) return cachedShell;
+  const override = process.env.ANVIL_SHELL;
+  if (override) {
+    cachedShell = override;
+    return cachedShell;
+  }
+  if (process.platform === "win32") {
+    const candidates = [
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+      "C:\\msys64\\usr\\bin\\bash.exe",
+    ];
+    for (const c of candidates) {
+      if (existsSync(c)) {
+        cachedShell = c;
+        return cachedShell;
+      }
+    }
+    cachedShell = "powershell";
+    return cachedShell;
+  }
+  cachedShell = process.env.SHELL || "/bin/sh";
+  return cachedShell;
+}
+
+export function estimateCost(usage: { prompt_tokens: number; completion_tokens: number }, provider: { input_price?: number; output_price?: number }): number | null {
+  if (provider.input_price === undefined || provider.output_price === undefined) return null;
+  return (usage.prompt_tokens * provider.input_price + usage.completion_tokens * provider.output_price) / 1_000_000;
+}
+
+export function shellArgs(shell: string, command: string): string[] {
+  const base = toSlash(shell).split("/").pop()!.toLowerCase();
+  if (base.includes("powershell") || base === "pwsh") return [shell, "-NoProfile", "-Command", command];
+  if (base === "cmd") return [shell, "/c", command];
+  return [shell, "-c", command];
+}
