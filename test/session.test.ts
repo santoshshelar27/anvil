@@ -43,6 +43,41 @@ describe("session", () => {
     ]);
   });
 
+  test("rebuildMessages replays a compaction as the summary plus tail", () => {
+    // Without this branch the pre-compact transcript survives the resume and the session
+    // re-compacts on turn one. The tail is repeated inside history on purpose: that is what
+    // compactHistory returns (src/compaction.ts:94-97).
+    const events = [
+      { ts: "", type: "user", text: "old 1" },
+      { ts: "", type: "assistant", text: "old 2", tool_calls: [] },
+      {
+        ts: "",
+        type: "compaction",
+        messages: 2,
+        history: [
+          { role: "user", content: "<conversation-summary>prior work</conversation-summary>" },
+          { role: "user", content: "old 2" },
+        ],
+      },
+      { ts: "", type: "user", text: "after" },
+    ];
+    expect(rebuildMessages(events as any).map(m => m.content)).toEqual([
+      "<conversation-summary>prior work</conversation-summary>",
+      "old 2",
+      "after",
+    ]);
+  });
+
+  test("a compaction event without history keeps the old drop behavior", () => {
+    // Logs written before src/loop.ts:252 carried no history; they must not suddenly vanish.
+    const events = [
+      { ts: "", type: "user", text: "old" },
+      { ts: "", type: "compaction", messages: 0 },
+      { ts: "", type: "user", text: "after" },
+    ];
+    expect(rebuildMessages(events as any).map(m => m.content)).toEqual(["old", "after"]);
+  });
+
   test("loadSessionEvents on missing id returns []", async () => {
     expect(await loadSessionEvents("s-does-not-exist-xyz")).toEqual([]);
   });

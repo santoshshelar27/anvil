@@ -96,6 +96,12 @@ export function rebuildMessages(events: SessionEvent[]): ChatMessage[] {
       msgs.push(msg);
     } else if (ev.type === "tool_result") {
       msgs.push({ role: "tool", tool_call_id: ev.tool_call_id, name: ev.name, content: ev.content });
+    } else if (ev.type === "compaction" && Array.isArray(ev.history)) {
+      // A compaction event replaces everything before it with the summary plus the surviving
+      // tail. Ignoring it makes a resumed session replay the whole pre-compact transcript and
+      // re-compact on turn one. Logs written before this field keep the old drop behavior.
+      msgs.length = 0;
+      msgs.push(...ev.history);
     }
   }
   return msgs;

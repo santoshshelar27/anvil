@@ -249,7 +249,9 @@ export async function runTurn(opts: {
         if (next) {
           history.length = 0;
           history.push(...next);
-          await session.append("compaction", { messages: next.length });
+          // history is what a resume needs to skip the pre-compact transcript; messages
+          // stays for logs a human reads.
+          await session.append("compaction", { messages: next.length, history: next });
           ui.status(`context compacted (${next.length} messages kept)`);
           await runHooks(cfg.hooks, "onCompact", { messages_kept: next.length, cwd }, { cwd, signal, warn: ui.warn });
         } else if (!warnedContext) {
