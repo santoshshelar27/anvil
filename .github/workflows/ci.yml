@@ -21,3 +21,9 @@ jobs:
       # one is added.
       - run: bun install
       - run: bun test
+      # Tests never compiled the entrypoint, so a build break shipped green. dist/ is
+      # gitignored, so running the binary also proves the artifact is usable, not just that
+      # the compiler exited 0.
+      - run: bun run build
+        timeout-minutes: 5
+      - run: dist/anvil --version
