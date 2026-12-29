@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Pinned to the version the suite is verified against; there is no lockfile to
+          # pin it instead. Bump deliberately, not silently.
+          bun-version: "1.4.4"
+      # Zero runtime dependencies today, so this is a no-op; it keeps CI honest the moment
+      # one is added.
+      - run: bun install
+      - run: bun test
