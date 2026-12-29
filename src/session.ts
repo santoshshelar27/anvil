@@ -64,6 +64,22 @@ export async function loadSessionEvents(id: string): Promise<SessionEvent[]> {
   }
 }
 
+// Copy a session log to a fresh id so the branch can continue without touching the
+// source. A plain file copy, so both stay independent append-only logs. Null when the
+// source has no log to copy.
+export async function forkSession(id: string): Promise<Session | null> {
+  let text: string;
+  try {
+    text = await Bun.file(path.join(SESSION_DIR, `${id}.jsonl`)).text();
+  } catch {
+    return null;
+  }
+  const next = new Session();
+  await next.init();
+  await appendFile(next.path, text);
+  return next;
+}
+
 export async function latestSessionId(): Promise<string | null> {
   try {
     const files = await readdir(SESSION_DIR);

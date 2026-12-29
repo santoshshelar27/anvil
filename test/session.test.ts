@@ -1,6 +1,9 @@
 import { describe, test, expect, afterAll } from "bun:test";
 import { rm } from "node:fs/promises";
-import { Session, rebuildMessages, loadSessionEvents, newSessionId } from "../src/session";
+import { Session, rebuildMessages, loadSessionEvents, newSessionId, forkSession } from "../src/session";
+import { PermissionEngine } from "../src/permissions";
+import { runTurn, type RunUi } from "../src/loop";
+import type { Config } from "../src/types";
 
 const made: string[] = [];
 
@@ -78,7 +81,103 @@ describe("session", () => {
     expect(rebuildMessages(events as any).map(m => m.content)).toEqual(["old", "after"]);
   });
 
+  test("forkSession copies events and appends independently", async () => {
+    const src = new Session();
+    made.push(src.id);
+    await src.init();
+    await src.append("user", { text: "first" });
+    await src.append("assistant", { text: "second" });
+
+    const forked = await forkSession(src.id);
+    expect(forked).not.toBeNull();
+    expect(forked!.id).not.toBe(src.id);
+    made.push(forked!.id);
+
+    // The copy carries the source's events...
+    expect((await loadSessionEvents(forked!.id)).map(e => e.text)).toEqual(["first", "second"]);
+    // ...and appending to the fork leaves the original untouched, which is the whole point.
+    await forked!.append("user", { text: "third" });
+    expect((await loadSessionEvents(src.id)).map(e => e.text)).toEqual(["first", "second"]);
+    expect((await loadSessionEvents(forked!.id)).map(e => e.text)).toEqual(["first", "second", "third"]);
+  });
+
+  test("forkSession on a missing id returns null", async () => {
+    expect(await forkSession("s-does-not-exist-xyz")).toBeNull();
+  });
+
   test("loadSessionEvents on missing id returns []", async () => {
     expect(await loadSessionEvents("s-does-not-exist-xyz")).toEqual([]);
+  });
+});
+
+// --- resume and fork, end to end through runTurn ---
+// The unit tests above check rebuildMessages in isolation; nothing checked that a resumed
+// session actually puts the prior turn in front of the model. Drives the real loop against a
+// stubbed gateway that records every request body, reusing the fetch-stub pattern from
+// test/safety.test.ts:213.
+const cfg: Config = {
+  provider: { kind: "openai", model: "m", small_model: "s", base_url: "https://example.invalid/v1" },
+  mode: "full-auto", allow: [], deny: [], max_turns: 5, hooks: [], mcpServers: {},
+};
+const ui: RunUi = {
+  status() {}, textDelta() {}, reasoningDelta() {}, endStream() {},
+  toolBadge() {}, resultLine() {}, warn() {}, error() {}, blank() {},
+  askPermission: async () => "deny", // never reached: the stub replies with text, no tool calls
+};
+
+// One turn on `session`, returning the messages the gateway was actually sent.
+async function turn(session: Session, history: any[], input: string): Promise<any[]> {
+  const real = globalThis.fetch;
+  const seen: any[][] = [];
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen.push(JSON.parse(init.body).messages);
+    return new Response(
+      [
+        'data: {"choices":[{"delta":{"content":"ok"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}',
+        "data: [DONE]",
+      ].join("\n\n"),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  }) as any;
+  try {
+    await runTurn({
+      cfg, system: "test", history, session,
+      engine: new PermissionEngine("full-auto", [], []), ui, input,
+      signal: new AbortController().signal,
+    });
+  } finally { globalThis.fetch = real; }
+  return seen.at(-1)!;
+}
+
+describe("resume and fork end to end", () => {
+  test("a resumed session puts the previous turn in front of the model", async () => {
+    const s = new Session();
+    made.push(s.id);
+    await s.init();
+
+    await turn(s, [], "first");
+    // Resume the way src/index.ts does: log -> events -> chat history.
+    const resumed = rebuildMessages(await loadSessionEvents(s.id));
+    const sent = await turn(s, resumed, "second");
+    expect(sent.map(m => m.content)).toContain("first");
+    expect(sent.map(m => m.content)).toContain("second");
+  });
+
+  test("a fork continues on its own log and leaves the source alone", async () => {
+    const src = new Session();
+    made.push(src.id);
+    await src.init();
+    await turn(src, [], "first");
+
+    const forked = await forkSession(src.id);
+    expect(forked).not.toBeNull();
+    made.push(forked!.id);
+
+    const resumed = rebuildMessages(await loadSessionEvents(forked!.id));
+    const sent = await turn(forked!, resumed, "second");
+    expect(sent.map(m => m.content)).toContain("first"); // the fork inherits the history...
+    expect((await loadSessionEvents(src.id)).map(e => e.text)).not.toContain("second"); // ...without writing to the source
+    expect((await loadSessionEvents(forked!.id)).map(e => e.text)).toContain("second");
   });
 });

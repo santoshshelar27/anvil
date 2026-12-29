@@ -2,7 +2,7 @@
 import readline from "node:readline";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
-import { Session, rebuildMessages, latestSessionId, loadSessionEvents } from "./session";
+import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession } from "./session";
 import { Renderer, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
@@ -37,11 +37,12 @@ Options:
       --output-format <t>  text | json (headless only; default text)
   -c, --continue           resume the most recent session
       --session <id>       resume a specific session
+      --fork               with -c/--session, continue a copy under a new id
       --quiet              suppress streaming output (still runs)
   -h, --help               this help
   -v, --version            version
 
-REPL commands: /help /exit /clear /model /mode /allow /permissions /stats /session /mcp /agents
+REPL commands: /help /exit /clear /fork /model /mode /allow /permissions /stats /session /mcp /agents
 Config: ~/.anvil/config.toml and ./.anvil/config.toml (see config.example.toml)
 Agents: ~/.anvil/agents/*.md and ./.anvil/agents/*.md run in isolated contexts via the task tool
 Auth: ANVIL_API_KEY, or SPLASH_BASE_URL+SPLASH_API_KEY for a local Splash server,
@@ -63,6 +64,7 @@ function parseArgs(argv: string[]): { cli: any; task: string[] } {
     else if (a === "--output-format") cli.output_format = next();
     else if (a === "-c" || a === "--continue") cli.continue = true;
     else if (a === "--session") cli.session_id = next();
+    else if (a === "--fork") cli.fork = true;
     else if (a === "--quiet") cli.quiet = true;
     else if (a === "-h" || a === "--help") { console.log(HELP); process.exit(0); }
     else if (a === "-v" || a === "--version") { console.log(VERSION); process.exit(0); }
@@ -197,7 +199,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       const [cmd, ...rest] = text.slice(1).split(/\s+/);
       const arg = rest.join(" ");
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
-      else if (cmd === "help") console.log("commands: /exit /clear /model [id] /mode <default|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents");
+      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents");
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; await session.init();
@@ -215,6 +217,12 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       else if (cmd === "stats") {
         const c = estimateCost(total, cfg.provider);
         console.log(`session: ${session.id}\nhistory: ${history.length} messages\nmodel: ${cfg.provider.model}\ntokens: ↑${fmtTokens(total.prompt_tokens)} ↓${fmtTokens(total.completion_tokens)} (session total)${c !== null ? `\nest. cost: $${c.toFixed(4)}` : ""}`);
+      }
+      else if (cmd === "fork") {
+        // History stays as-is: the fork continues the same conversation on a new log.
+        const forked = await forkSession(session.id);
+        if (!forked) renderer.warn(`cannot fork ${session.id} — no session log yet`);
+        else { session = forked; renderer.status(`forked to ${session.id}`); }
       }
       else if (cmd === "session") console.log(session.path);
       else if (cmd === "mcp") {
@@ -307,14 +315,19 @@ async function main(): Promise<void> {
 
   // Resume support (--continue / --session) for both REPL and headless.
   let resume: { session: Session; history: ChatMessage[] } | undefined;
-  if (cli.continue || cli.session_id) {
+  if (cli.continue || cli.session_id || cli.fork) {
     const id = cli.session_id ?? (await latestSessionId());
     if (id) {
       const events = await loadSessionEvents(id);
       // Micro-compact on resume (plan §328): the session log keeps full outputs,
       // so rebuild deterministically trims stale tool results instead of letting
       // the resumed session re-trigger full compaction on its first turn.
-      if (events.length) resume = { session: new Session(id), history: microCompactHistory(rebuildMessages(events)) };
+      if (events.length) {
+        // --fork continues a copy under a new id, leaving the source log untouched.
+        const forked = cli.fork ? await forkSession(id) : null;
+        if (cli.fork && !forked) console.error(`warning: cannot fork ${id} — starting fresh`);
+        resume = { session: forked ?? new Session(id), history: microCompactHistory(rebuildMessages(events)) };
+      }
       else console.error(`warning: session ${id} not found or empty — starting fresh`);
     }
   }
