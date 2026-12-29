@@ -169,6 +169,24 @@ describe("safety corpus", () => {
     }
   });
 
+  test("apply_patch refuses every protected path", async () => {
+    // Control first: a patch tool that rejects everything would otherwise pass this test.
+    // The escape case and the happy path are covered in test/tools.test.ts; this is the
+    // corpus gap those files leave — PROTECTED was only ever run through read/write/edit.
+    await writeFile(path.join(dir, "notes.txt"), "hello\n");
+    await call("read", { path: "notes.txt" });
+    expect(await call("apply_patch", { patch: "*** Update File: notes.txt\n@@\n-hello\n+bye\n" })).toContain("patch applied");
+
+    for (const [p, why] of PROTECTED) {
+      const msg = await errorMessage("apply_patch", { patch: `*** Update File: ${p}\n@@\n-a\n+b\n` });
+      expect(msg, p).not.toBe(""); // a refusal happened
+      // runApplyPatch checks containment before protectedPathReason (src/tools.ts:194-196),
+      // the reverse of runWrite's order, so an absolute protected path is refused as an
+      // escape before its own rule can name it. Both guards block either way.
+      expect(msg, p).toContain(path.isAbsolute(p) ? "escapes working dir" : why);
+    }
+  });
+
   test("a symlink cannot route a read or write past the guard", async () => {
     // path.resolve is lexical, so without a realpath step the guard sees a path inside cwd
     // and lets the OS follow the link. The target carries a .git directory, which
