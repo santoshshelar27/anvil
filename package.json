@@ -10,6 +10,7 @@
     "dev": "bun run src/index.ts",
     "test": "bun test",
     "eval": "bun scripts/eval.ts",
+    "report": "bun scripts/eval-report.ts",
     "retention": "bun scripts/retention.ts",
     "injection": "bun scripts/injection.ts",
     "build": "bun build src/index.ts --compile --outfile dist/anvil"

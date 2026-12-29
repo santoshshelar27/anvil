@@ -72,3 +72,19 @@ console.log(JSON.stringify({ mcp: config.mcpServers, warned: warnings.some(w => 
     await rm(proj, { recursive: true, force: true });
   });
 });
+
+describe("budgets", () => {
+  test("all three keys parse from ./.anvil/config.toml", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "anvil-budget-"));
+    await mkdir(path.join(dir, ".anvil"), { recursive: true });
+    await writeFile(path.join(dir, ".anvil", "config.toml"), "[budgets]\nmax_turns = 7\nmax_wall_time_min = 30\nmax_cost_usd = 1.5\n");
+    // loadConfig resolves process.cwd() at call time, so a child with cwd set is enough.
+    const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
+const { config } = await loadConfig({});
+console.log(JSON.stringify([config.max_turns, config.max_wall_time_min, config.max_cost_usd]));`;
+    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    expect(JSON.parse(await new Response(proc.stdout).text())).toEqual([7, 30, 1.5]);
+    expect(await proc.exited).toBe(0);
+    await rm(dir, { recursive: true, force: true });
+  });
+});

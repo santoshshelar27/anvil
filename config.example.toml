@@ -31,6 +31,8 @@ deny = [
 
 [budgets]
 max_turns = 50                 # tool-turn budget per run
+# max_wall_time_min = 30       # wall clock per run; omit for no limit
+# max_cost_usd = 1.00          # spend per run; omit for no limit. Inert without provider prices.
 
 # Hooks: shell commands run on lifecycle events; JSON payload on stdin.
 # Home config only — [[hook]] entries in a project ./.anvil/config.toml are ignored.

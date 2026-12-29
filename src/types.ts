@@ -70,6 +70,9 @@ export type Config = {
   allow: string[]; // patterns like "bash(git *)"
   deny: string[];
   max_turns: number;
+  // Absent means unbounded — an imposed budget nobody asked for is worse than none.
+  max_wall_time_min?: number;
+  max_cost_usd?: number;
   hooks: HookConfig[];
   mcpServers: Record<string, McpServerConfig>;
 };

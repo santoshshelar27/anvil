@@ -264,3 +264,39 @@ export function shellArgs(shell: string, command: string): string[] {
   if (base === "cmd") return [shell, "/c", command];
   return [shell, "-c", command];
 }
+
+// --- /init ---
+
+// Markers and top-level shape only. The point is to stop the model guessing at the stack,
+// not to pretend we analysed code we have not read.
+export async function initAgentsMd(cwd: string): Promise<string> {
+  const name = path.basename(path.resolve(cwd));
+  const markers: Array<[string, string]> = [
+    ["package.json", "Node/TypeScript"], ["tsconfig.json", "TypeScript"], ["bun.lockb", "Bun"],
+    ["Cargo.toml", "Rust"], ["go.mod", "Go"], ["pyproject.toml", "Python"],
+    ["requirements.txt", "Python"], ["Gemfile", "Ruby"], ["pom.xml", "Java/Maven"],
+  ];
+  const stack: string[] = [];
+  for (const [file, label] of markers) if (existsSync(path.join(cwd, file))) stack.push(`${label} (\`${file}\`)`);
+
+  // Hidden and SKIP_DIRS entries are noise here: dotfiles are config, SKIP_DIRS is build output.
+  const dirs: string[] = [];
+  try {
+    for (const e of await readdir(cwd, { withFileTypes: true }))
+      if (e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) dirs.push(e.name);
+  } catch { /* unreadable cwd: layout section stays out */ }
+
+  let testCmd = "";
+  try {
+    const t = (await Bun.file(path.join(cwd, "package.json")).json())?.scripts?.test;
+    // The bun/npm scaffolding placeholders are not a test command.
+    if (typeof t === "string" && !/no test specified|exit 0/.test(t)) testCmd = t;
+  } catch { /* no package.json */ }
+
+  const lines = [`# ${name}`, ""];
+  lines.push("## Stack", ...(stack.length ? stack.map(s => `- ${s}`) : ["- (no recognised markers — fill this in)"]), "");
+  if (dirs.length) lines.push("## Layout", ...dirs.sort().map(d => `- \`${d}/\``), "");
+  if (testCmd) lines.push("## Commands", `- test: \`${testCmd}\``, "");
+  lines.push("## Conventions", "- (add the rules this repo expects; buildSystemPrompt reads this file)");
+  return lines.join("\n").trimEnd() + "\n";
+}

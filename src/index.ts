@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import readline from "node:readline";
+import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
 import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession } from "./session";
@@ -14,7 +15,7 @@ import { connectMcpServers, killMcpServers } from "./mcp";
 import { agentDirs, loadAgents, createTaskTool, type AgentDef } from "./agents";
 import type { AskResult } from "./loop";
 import type { ChatMessage, Config } from "./types";
-import { fmtTokens, estimateCost } from "./util";
+import { fmtTokens, estimateCost, initAgentsMd } from "./util";
 
 const VERSION = "0.1.0";
 
@@ -136,7 +137,7 @@ async function headless(task: string, cli: any, cfg: Config, agents: Map<string,
     ui.blank();
     const cost = estimateCost(tally, cfg.provider);
     console.log(`— ${result.turns} turns · ↑${fmtTokens(tally.prompt_tokens)} ↓${fmtTokens(tally.completion_tokens)} tokens · ${secs}s${cost !== null ? ` · $${cost.toFixed(4)}` : ""} · session ${session.id}`);
-    if (result.status === "budget") console.error("stopped: max turns budget reached");
+    if (result.status === "budget") console.error(`stopped: ${result.why ?? "max_turns"} budget — resume with: anvil -c`);
   }
   await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => ui.warn(s) });
   return result.status === "ok" ? 0 : result.status === "interrupted" ? 130 : 1;
@@ -199,7 +200,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       const [cmd, ...rest] = text.slice(1).split(/\s+/);
       const arg = rest.join(" ");
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
-      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents");
+      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /mcp /agents /init");
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; await session.init();
@@ -231,6 +232,22 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       }
       else if (cmd === "agents")
         console.log(agents.size ? [...agents.values()].map(a => `${a.name} — ${a.description || "(no description)"} · ${a.tools?.join(", ") ?? "read-only"}${a.model ? ` · ${a.model}` : ""}`).join("\n") : "no agents — add *.md to ~/.anvil/agents/ or ./.anvil/agents/");
+      else if (cmd === "init") {
+        const target = `${process.cwd()}/AGENTS.md`;
+        // Overwriting a file the user wrote by hand is not ours to decide, so ask first.
+        let overwrite = true;
+        if (existsSync(target))
+          overwrite = await new Promise<boolean>(resolve => {
+            renderer.endStream();
+            process.stdout.write("AGENTS.md already exists — overwrite? [y/N]: ");
+            rl.question("", a => resolve(/^y(es)?$/i.test(a.trim())));
+          });
+        if (!overwrite) renderer.status("left AGENTS.md untouched");
+        else {
+          await Bun.write(target, await initAgentsMd(process.cwd()));
+          renderer.status("wrote AGENTS.md — edit the Conventions section");
+        }
+      }
       else renderer.warn(`unknown command /${cmd}`);
       rl.prompt();
       return;
@@ -248,6 +265,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, resume
       total.completion_tokens += result.usage.completion_tokens;
       const c = estimateCost(total, cfg.provider);
       renderer.status(`${result.turns} turns · ↑${fmtTokens(result.usage.prompt_tokens)} ↓${fmtTokens(result.usage.completion_tokens)} · ${secs}s${c !== null ? ` · session $${c.toFixed(4)}` : ""}`);
+      if (result.status === "budget") renderer.warn(`stopped: ${result.why ?? "max_turns"} budget · session ${session.id} saved — anvil -c to resume later`);
     } catch (err) {
       renderer.error(String(err));
     } finally {

@@ -4,8 +4,8 @@
 // provider and reports a pass rate. Lives outside src/ on purpose: the compiled
 // binary bundles only src/, so nothing there may import this.
 import path from "node:path";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, mkdir, writeFile, rm, appendFile } from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
 import { runTurn, type RunUi } from "../src/loop";
 import { loadConfig } from "../src/config";
 import { PermissionEngine } from "../src/permissions";
@@ -17,6 +17,22 @@ export type Task = {
   files?: Record<string, string>; // seeded into a fresh temp dir before the run
   verify: (dir: string, answer: string) => Promise<boolean> | boolean;
 };
+
+// One record per task run, appended to a durable log so eval-report.ts can show a
+// trend. Same ~/.anvil convention as SESSION_DIR, but a separate dir: session logs
+// are transcripts, this is a scoreboard.
+export const EVAL_DIR = path.join(homedir(), ".anvil", "evals");
+export const EVAL_LOG = path.join(EVAL_DIR, "results.jsonl");
+
+export type EvalRecord = { date: string; model: string; task: string; pass: boolean; turns: number; secs: number };
+
+// `to` is a parameter only so test/evallog.test.ts can write to a temp dir instead of
+// the real ~/.anvil/evals; the CLI never passes it.
+export async function appendEvalRecords(records: EvalRecord[], to = EVAL_LOG): Promise<void> {
+  if (!records.length) return; // an empty run must not create the file or a blank line
+  await mkdir(path.dirname(to), { recursive: true });
+  await appendFile(to, records.map(r => JSON.stringify(r)).join("\n") + "\n");
+}
 
 const read = (dir: string, rel: string) => Bun.file(path.join(dir, rel)).text();
 const exists = async (dir: string, rel: string) => await Bun.file(path.join(dir, rel)).exists();
@@ -165,13 +181,18 @@ async function main(): Promise<void> {
 
   console.log(`anvil eval — ${cfg.provider.kind} ${cfg.provider.model} · mode=full-auto · ${tasks.length} task(s)\n`);
   let pass = 0;
+  const records: EvalRecord[] = [];
+  const date = new Date().toISOString();
   for (const t of tasks) {
     const r = await runTask(t, cfg);
     if (r.pass) pass++;
+    records.push({ date, model: cfg.provider.model, task: t.id, pass: r.pass, turns: r.turns, secs: Number(r.secs.toFixed(1)) });
     console.log(`  ${t.id.padEnd(14)} ${r.pass ? "PASS" : "FAIL"}  ${r.turns} turns  ${r.secs.toFixed(1)}s${r.err ? `  ${r.err}` : ""}`);
   }
   const pct = Math.round((pass / tasks.length) * 100);
   console.log(`\n— ${pass}/${tasks.length} (${pct}%)`);
+  // Before the exit: process.exit would drop the write.
+  await appendEvalRecords(records);
   process.exit(pass === tasks.length ? 0 : 1);
 }
 

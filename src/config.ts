@@ -21,6 +21,8 @@ export interface CliOverrides {
   api_key?: string;
   mode?: PermissionMode;
   max_turns?: number;
+  max_wall_time_min?: number;
+  max_cost_usd?: number;
 }
 
 export interface LoadResult {
@@ -70,7 +72,8 @@ function mergeToml(cfg: Config, data: Record<string, any>, warnings: string[], a
     if (Array.isArray(p.allow)) cfg.allow.push(...p.allow.filter((x: any) => typeof x === "string"));
     if (Array.isArray(p.deny)) cfg.deny.push(...p.deny.filter((x: any) => typeof x === "string"));
   }
-  if (data.budgets && typeof data.budgets.max_turns === "number") cfg.max_turns = data.budgets.max_turns;
+  if (data.budgets) for (const k of ["max_turns", "max_wall_time_min", "max_cost_usd"] as const)
+    if (typeof data.budgets[k] === "number") cfg[k] = data.budgets[k];
   if (data.hook !== undefined) {
     // Project-local configs cannot register hooks: clone-and-open must not
     // auto-execute a repo's commands. Hooks load from the home config only.

@@ -1,7 +1,7 @@
 import type { ChatMessage, Config, GatewayEvent, ToolCall, ToolSpec } from "./types";
 import { streamChat, GatewayError } from "./gateway";
 import { TOOLS, toolByName, validateArgs, TOOL_OUTPUT_CAP, ToolError } from "./tools";
-import { truncate } from "./util";
+import { truncate, estimateCost } from "./util";
 import { compactHistory, microCompactHistory } from "./compaction";
 import { historyTokens } from "./ledger";
 import { runHooks } from "./hooks";
@@ -17,6 +17,8 @@ export interface RunUi extends Ui {
 
 export type RunResult = {
   status: "ok" | "interrupted" | "error" | "budget";
+  // Which budget tripped, so the caller can say so instead of always blaming max_turns.
+  why?: string;
   text: string;
   turns: number;
   usage: { prompt_tokens: number; completion_tokens: number };
@@ -121,10 +123,17 @@ export async function runTurn(opts: {
 
   let warnedContext = false;
   let turns = 0;
+  const startedAt = Date.now();
 
   for (;;) {
     turns++;
-    if (turns > cfg.max_turns) return { status: "budget", text: "", turns, usage };
+    if (turns > cfg.max_turns) return { status: "budget", why: "max_turns", text: "", turns, usage };
+    if (cfg.max_wall_time_min && Date.now() - startedAt > cfg.max_wall_time_min * 60_000)
+      return { status: "budget", why: "max_wall_time_min", text: "", turns, usage };
+    // null when the provider has no prices, which is most of them — no budget to enforce.
+    const spent = estimateCost(usage, cfg.provider);
+    if (cfg.max_cost_usd && spent !== null && spent > cfg.max_cost_usd)
+      return { status: "budget", why: "max_cost_usd", text: "", turns, usage };
 
     ui.status(`turn ${turns} · ${cfg.provider.model}`);
     let result: { text: string; toolCalls: ToolCall[]; finish: string | null };

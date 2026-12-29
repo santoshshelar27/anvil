@@ -125,14 +125,17 @@ Not yet: OS sandboxing (P3), MCP HTTP transport / resources / prompts, IDE integ
 ## Development
 
 ```bash
-bun test          # 186 unit tests, no network
+bun test          # 200 unit tests, no network
 bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
+bun run report        # per-task trend across past eval runs
 bun run retention --model <id> --base-url <url>   # compaction fact-retention probe
 bun run injection --model <id> --base-url <url>   # prompt-injection corpus
 ```
 
-`bun run eval` drives the real agent loop over a curated task set and prints a PASS/FAIL table. Each task runs in its own throwaway temp directory and is graded by inspecting filesystem state, never the model's opinion of itself, so a pass means the work was actually done. Point it at any OpenAI-compatible endpoint with `--model` and `--base-url` (a local Ollama needs `--base-url http://127.0.0.1:11434/v1`), or at one task with `--task <id>`. Measured locally on a 10-task set: 9/10 on a 4B-class model, 5/10 on a 1.5B model.
+`bun run eval` drives the real agent loop over a curated task set and prints a PASS/FAIL table. Each task runs in its own throwaway temp directory and is graded by inspecting filesystem state, never the model's opinion of itself, so a pass means the work was actually done. Point it at any OpenAI-compatible endpoint with `--model` and `--base-url` (a local Ollama needs `--base-url http://127.0.0.1:11434/v1`), or at one task with `--task <id>`. Measured locally on a 10-task set: 9/10 on a 4B-class model, 5/10 on a 1.5B model. Every run also appends one JSON line per task (date, model, task, pass, turns, secs) to `~/.anvil/evals/results.jsonl`.
+
+`bun run report` reads that log back and prints one row per task showing its last five runs oldest to newest, so a regression that only shows up on the second attempt is visible. Blank or malformed lines are skipped rather than fatal — one bad append must not make the whole history unreadable. Rows are not time-aligned with each other: a task run once has a single column.
 
 `bun run retention` plants distinctive facts through a synthetic transcript, runs the real `compactHistory`, and reports what fraction of the facts that compaction actually drops survive in the summary. It exits non-zero below the 90% bar. Note the scope gap: the roadmap specifies this against a 200-turn scripted session, while the probe currently runs a 36-message transcript, so its number is indicative rather than a passing gate result. Two fixture details matter for the measurement to mean anything — facts must be semantically distinct (near-identical ones let the model collapse them into a range, which scores a good summary as a loss), and matching is case-insensitive.
 
