@@ -125,7 +125,7 @@ Not yet: OS sandboxing (P3), MCP HTTP transport / resources / prompts, IDE integ
 ## Development
 
 ```bash
-bun test          # 169 unit tests, no network
+bun test          # 172 unit tests, no network
 bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
 bun run retention --model <id> --base-url <url>   # compaction fact-retention probe

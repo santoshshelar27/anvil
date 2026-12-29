@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readdir, rm } from "node:fs/promises";
 import type { ToolCtx, ToolSpec } from "./types";
-import { countOccurrences, globToRegex, protectedPathReason, rel, resolveShell, shellArgs, subprocessEnv, toSlash, walkFiles } from "./util";
+import { countOccurrences, escapesWorkspace, globToRegex, protectedPathReason, rel, resolveShell, shellArgs, subprocessEnv, toSlash, walkFiles } from "./util";
 
 export const TOOL_OUTPUT_CAP = 24_000;
 
@@ -64,8 +64,11 @@ async function runRead(args: any, ctx: ToolCtx): Promise<string> {
 
 async function runWrite(args: any, ctx: ToolCtx): Promise<string> {
   const p = path.resolve(ctx.cwd, String(args.path ?? ""));
+  // Protected paths are checked first so the corpus can assert which rule fired; both guards
+  // block either way, so the order is about the message, not the decision.
   const reason = protectedPathReason(p);
   if (reason) throw new ToolError(`blocked: ${reason}`);
+  if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`blocked: path escapes working dir: ${args.path}`);
   const content = String(args.content ?? "");
   const exists = await Bun.file(p).exists();
   if (exists && !ctx.readFiles.has(p)) throw new ToolError(`file exists and was not read yet; read ${rel(ctx.cwd, p)} first`);
@@ -78,6 +81,7 @@ async function runEdit(args: any, ctx: ToolCtx): Promise<string> {
   const p = path.resolve(ctx.cwd, String(args.path ?? ""));
   const reason = protectedPathReason(p);
   if (reason) throw new ToolError(`blocked: ${reason}`);
+  if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`blocked: path escapes working dir: ${args.path}`);
   if (!ctx.readFiles.has(p)) throw new ToolError(`file not read yet; read ${rel(ctx.cwd, p)} first`);
   let oldStr = String(args.old_string ?? "");
   let newStr = String(args.new_string ?? "");
@@ -187,9 +191,7 @@ async function runApplyPatch(args: any, ctx: ToolCtx): Promise<string> {
   for (const s of sections) {
     const p = path.resolve(ctx.cwd, s.p);
     const r = rel(ctx.cwd, p);
-    if (r === "." || r === ".." || r.startsWith(".." + path.sep) || path.isAbsolute(r)) {
-      throw new ToolError(`patch rejected: path escapes working dir: ${s.p}`);
-    }
+    if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`patch rejected: path escapes working dir: ${s.p}`);
     const reason = protectedPathReason(p); // same guard as write/edit: .env, .git/, ssh keys, ...
     if (reason) throw new ToolError(`blocked: ${reason}`);
     if (writes.some(w => w.p === p) || deletes.includes(p)) throw new ToolError(`patch rejected: duplicate section for ${r}`);

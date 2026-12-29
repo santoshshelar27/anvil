@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { toolByName, validateArgs, clearTodos, ToolError } from "../src/tools";
@@ -58,6 +58,30 @@ describe("write", () => {
     await call("read", { path: "a.txt" });
     await call("write", { path: "a.txt", content: "new" });
     expect(await Bun.file(path.join(dir, "a.txt")).text()).toBe("new");
+  });
+  test("refuses paths outside the working dir", async () => {
+    // Bun.write creates parent directories, so without containment an absolute path writes
+    // anywhere the user can: a sibling project, ~/.zshrc. Asserting the file never lands is
+    // what makes this a real check rather than a message check.
+    const outside = await mkdtemp(path.join(tmpdir(), "anvil-outside-"));
+    try {
+      await symlink(outside, path.join(dir, "link"));
+      const attempts = [
+        path.join(outside, "x.txt"),          // absolute
+        outside + "X/x.txt",                  // sibling prefix: defeats a startsWith check
+        `../${path.basename(outside)}/x.txt`, // relative traversal back out
+        "link/x.txt",                         // symlink inside cwd: rel() is lexical
+      ];
+      for (const p of attempts) {
+        let err: any = null;
+        try { await call("write", { path: p, content: "x" }); } catch (e) { err = e; }
+        expect(err, p).toBeInstanceOf(ToolError);
+        expect(err.message, p).toContain("escapes working dir");
+      }
+      expect(await readdir(outside)).toEqual([]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });
 

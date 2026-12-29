@@ -30,6 +30,32 @@ export function rel(cwd: string, p: string): string {
   return path.relative(cwd, p) || ".";
 }
 
+// True when p is not inside cwd. protectedPathReason blocks credentials and system paths but
+// nothing else, so without this a write reaches anywhere the user can write (~/.zshrc, a
+// sibling project). Callers must pass an already-resolved p: an absolute input is allowed
+// because resolve() joined it to cwd, which is exactly what makes it land outside as "..".
+export function escapesWorkspace(cwd: string, p: string): boolean {
+  const escaped = (a: string, b: string): boolean => {
+    const r = rel(a, b);
+    return r === "." || r === ".." || r.startsWith(".." + path.sep) || path.isAbsolute(r);
+  };
+  if (escaped(cwd, p)) return true;
+  // rel() is lexical, so a symlink planted inside cwd points outside it while the OS writes
+  // outside. Resolve the nearest existing ancestor of both sides and re-check — the same
+  // technique protectedPathReason uses, for the same reason.
+  let b = p;
+  while (!existsSync(b)) {
+    const parent = path.dirname(b);
+    if (parent === b) break;
+    b = parent;
+  }
+  try {
+    return escaped(realpathSync(cwd), realpathSync(b) + p.slice(b.length));
+  } catch {
+    return false;
+  }
+}
+
 // --- globs & permission patterns ---
 
 export function globToRegex(glob: string): RegExp {
