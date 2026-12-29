@@ -1,5 +1,7 @@
 // Shared types for Anvil.
 
+import type { SandboxMode } from "./sandbox";
+
 export type ToolCall = { id: string; name: string; arguments: string };
 
 export type ChatMessage =
@@ -20,6 +22,10 @@ export type ToolCtx = {
   cwd: string;
   signal: AbortSignal;
   readFiles: Set<string>;
+  // Asks the user to run something outside the OS sandbox, and logs the answer. Optional so
+  // tests and subagents can call tools without an approval channel.
+  escalate?: (reason: string) => Promise<boolean>;
+  sandbox?: SandboxMode;
 };
 
 export type ToolSpec = {
@@ -75,4 +81,7 @@ export type Config = {
   max_cost_usd?: number;
   hooks: HookConfig[];
   mcpServers: Record<string, McpServerConfig>;
+  // Off by default: the OS sandbox is macOS-only, so it cannot be the default without
+  // silently changing behaviour on every other platform.
+  sandbox: SandboxMode;
 };

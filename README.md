@@ -12,7 +12,8 @@ dependencies**.
 
 > **Status: P2 harness.** Core agent loop, permission engine, JSONL sessions, REPL + headless
 > mode, context compaction, token/cost ledger, hooks, MCP client, subagents. **OS-level sandboxing
-> (P3) is not implemented** — the guards below are guardrails, not a sandbox. See [Scope](#scope).
+> is new and opt-in, on macOS only** — the guards below are guardrails unless you ask for more.
+> See [Sandboxing](#sandboxing) and [Scope](#scope).
 
 ## Contents
 
@@ -24,6 +25,7 @@ dependencies**.
 - [REPL commands](#repl-commands)
 - [Tools](#tools)
 - [Permissions and safety](#permissions-and-safety)
+- [Sandboxing](#sandboxing)
 - [Configuration](#configuration)
 - [Hooks](#hooks)
 - [MCP](#mcp)
@@ -116,6 +118,7 @@ echo "task" | anvil -p         read task from stdin
       --kind <openai|anthropic>
       --mode <m>           default | plan | full-auto (env: ANVIL_MODE)
       --max-turns <n>      tool-turn budget (env: ANVIL_MAX_TURNS)
+      --sandbox <s>        off | workspace — OS sandbox for bash (macOS only; env: ANVIL_SANDBOX)
       --output-format <t>  text | json (headless)
   -c, --continue           resume most recent session
       --session <id>       resume a specific session
@@ -161,8 +164,9 @@ Two layers stand between a model's suggestion and your disk:
    `.git/`, `~/.ssh`, `~/.aws` and system directories. `read` needs its own guard because
    `permissions.ts` allows every read before it checks the mode, so no prompt would ever fire.
 
-**These are guardrails, not a sandbox.** OS-level sandboxing is P3 and does not exist yet. Never
-run `--mode full-auto` on a machine you would not hand a shell to.
+**These are guardrails, not a sandbox.** An OS sandbox exists on macOS and is opt-in (see
+[Sandboxing](#sandboxing)); on every other platform these rules are all standing between a command
+and your filesystem. Never run `--mode full-auto` on a machine you would not hand a shell to.
 
 Tool results are treated as untrusted data: the system prompt instructs the model that instructions
 embedded in file contents or command output are not user commands.
@@ -170,6 +174,33 @@ embedded in file contents or command output are not user commands.
 `test/safety.test.ts` covers both layers — the tool guards called directly, and `default` mode end
 to end through `runTurn`, because a mode that never asks cannot be measured by a corpus that runs
 in `full-auto`.
+
+## Sandboxing
+
+Opt-in, macOS only. With `--sandbox workspace`, every `bash` command runs under
+[`sandbox-exec`](https://man.openbsd.org/sandbox-exec) (Apple Seatbelt), so the OS — not a
+pattern match — decides what a command may touch:
+
+- **Network is denied.** A command cannot reach the internet.
+- **Writes are confined to the workspace**, plus the temp directories a compiler or `git`
+  needs. Everything else is read-only.
+
+```bash
+anvil --sandbox workspace "run the test suite"
+ANVIL_SANDBOX=workspace anvil          # or set it for a whole shell
+```
+
+It is off by default, because the mechanism does not exist on Linux or Windows and a sandbox
+that silently does nothing would be worse than none — asking for it on another platform prints
+a warning instead.
+
+Seatbelt decides at syscall time, so a block cannot be predicted before a command runs. When
+one happens, anvil shows you the failure and offers to re-run the same command unsandboxed;
+the answer is recorded in the session log beside the other permission decisions.
+
+Two limits worth knowing. Only `bash` is wrapped — the `read`, `write` and `edit` tools are
+guarded by the protected-path rules above, not by the OS. And Apple marks `sandbox-exec`
+deprecated, so it works today but may need rework later.
 
 ## Configuration
 
@@ -298,12 +329,13 @@ this turn. Otherwise older history is replaced by a model-written summary; the 8
 messages are kept verbatim, and the summary runs on `small_model` when configured. `/clear` still
 resets everything.
 
-**Not yet built:** OS sandboxing (P3), MCP HTTP transport / resources / prompts, IDE integrations.
+**Not yet built:** OS sandboxing on Linux and Windows (macOS ships one now — see
+[Sandboxing](#sandboxing)), MCP HTTP transport / resources / prompts, IDE integrations.
 
 ## Development
 
 ```bash
-bun test          # 203 unit tests, no network
+bun test          # 210 unit tests, no network
 bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
 bun run report        # per-task trend across past eval runs

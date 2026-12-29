@@ -18,6 +18,8 @@ base_url = "http://127.0.0.1:8000/v1"   # example local server; replace
 
 [permissions]
 mode = "default"               # "default" | "plan" | "full-auto"
+# sandbox = "workspace"        # run bash under the macOS OS sandbox: no network, writes
+                               # confined to the workspace. "off" (default) everywhere else.
 # Permission allow/deny patterns: "tool", "tool(glob)", or "tool(*)".
 # deny wins over allow; allow wins over mode. Reads are always allowed.
 allow = [

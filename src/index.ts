@@ -11,6 +11,7 @@ import { applyContextWindow } from "./gateway";
 import { runHooks } from "./hooks";
 import { microCompactHistory } from "./compaction";
 import { clearTodos, addTools, toolByName } from "./tools";
+import { sandboxAvailable } from "./sandbox";
 import { connectMcpServers, killMcpServers } from "./mcp";
 import { agentDirs, loadAgents, createTaskTool, type AgentDef } from "./agents";
 import type { AskResult } from "./loop";
@@ -35,6 +36,7 @@ Options:
       --kind <openai|anthropic>  provider kind (env-free; auto-detected otherwise)
       --mode <m>           default | accept-edits | plan | full-auto (env: ANVIL_MODE)
       --max-turns <n>      tool-turn budget (env: ANVIL_MAX_TURNS)
+      --sandbox <s>        off | workspace — OS sandbox for bash (macOS only; env: ANVIL_SANDBOX)
       --output-format <t>  text | json (headless only; default text)
   -c, --continue           resume the most recent session
       --session <id>       resume a specific session
@@ -61,6 +63,7 @@ function parseArgs(argv: string[]): { cli: any; task: string[] } {
     else if (a === "--api-key") cli.api_key = next();
     else if (a === "--kind") cli.kind = next();
     else if (a === "--mode") cli.mode = next();
+    else if (a === "--sandbox") cli.sandbox = next();
     else if (a === "--max-turns") cli.max_turns = Number(next());
     else if (a === "--output-format") cli.output_format = next();
     else if (a === "-c" || a === "--continue") cli.continue = true;
@@ -316,7 +319,10 @@ async function main(): Promise<void> {
     console.error("no model configured. Set ANVIL_MODEL, or --model, or SPLASH_BASE_URL/ANTHROPIC_API_KEY/OPENAI_API_KEY.");
     process.exit(2);
   }
-  if (cfg.mode === "full-auto") console.error("note: full-auto mode — no OS sandbox yet (P3); destructive-command guardrails still apply.");
+  if (cfg.sandbox === "workspace" && !sandboxAvailable())
+    console.error("warning: sandbox \"workspace\" requested, but no OS sandbox exists on this platform (macOS only). Commands run unsandboxed.");
+  if (cfg.mode === "full-auto" && cfg.sandbox !== "workspace")
+    console.error("note: full-auto mode with no OS sandbox — commands run unsandboxed. Use --sandbox workspace on macOS; destructive-command guardrails still apply either way.");
 
   // Auto-compaction (loop.ts) needs a context window and config rarely sets one, so
   // ask the server. No-op when configured; a cloud provider without base_url skips it.

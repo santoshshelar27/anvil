@@ -33,6 +33,26 @@ console.log(JSON.stringify({ hooks: config.hooks, warned: warnings.some(w => w.i
     await rm(fakeHome, { recursive: true, force: true });
   });
 
+  test("permissions.sandbox comes from the home config only; unknown values warn", async () => {
+    const fakeHome = await mkdtemp(path.join(tmpdir(), "anvil-home-"));
+    await mkdir(path.join(fakeHome, ".anvil"), { recursive: true });
+    await writeFile(path.join(fakeHome, ".anvil", "config.toml"), '[permissions]\nsandbox = "workspace"\n');
+    // A cloned repo must not be able to turn the sandbox off, so the project config is checked too.
+    const proj = await mkdtemp(path.join(tmpdir(), "anvil-proj-"));
+    await mkdir(path.join(proj, ".anvil"), { recursive: true });
+    await writeFile(path.join(proj, ".anvil", "config.toml"), '[permissions]\nsandbox = "off"\n');
+    const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
+const { config, warnings } = await loadConfig({});
+console.log(JSON.stringify({ sandbox: config.sandbox, warned: warnings.some(w => w.includes("ignored outside")) }));`;
+    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: proj, env: { ...process.env, HOME: fakeHome }, stdout: "pipe", stderr: "pipe" });
+    const out = JSON.parse(await new Response(proc.stdout).text());
+    expect(await proc.exited).toBe(0);
+    expect(out.sandbox).toBe("workspace"); // home wins; the repo's "off" did not downgrade it
+    expect(out.warned).toBe(true);
+    await rm(fakeHome, { recursive: true, force: true });
+    await rm(proj, { recursive: true, force: true });
+  });
+
   test("[mcp.servers.*] merges from the home config; entries without command warn", async () => {
     const fakeHome = await mkdtemp(path.join(tmpdir(), "anvil-home-"));
     await mkdir(path.join(fakeHome, ".anvil"), { recursive: true });

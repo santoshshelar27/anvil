@@ -211,7 +211,16 @@ export async function runTurn(opts: {
       ui.toolBadge(tc.name, `${tool.kind}${subject ? ` ${subject.slice(0, 60)}` : ""}`);
       let content: string;
       try {
-        content = truncate(await tool.execute(args, { cwd, signal, readFiles }), TOOL_OUTPUT_CAP);
+        content = truncate(await tool.execute(args, {
+          cwd, signal, readFiles, sandbox: cfg.sandbox,
+          // Same approval channel and log choke point as the verdict above; an escalation is
+          // a permission decision, so it belongs in the transcript next to the others.
+          escalate: async (reason: string) => {
+            const ok = !signal.aborted && (await ui.askPermission(reason, { tool: "bash", subject: "run outside the OS sandbox", signal })) !== "deny";
+            await session.append("sandbox_escalation", { reason, granted: ok });
+            return ok;
+          },
+        }), TOOL_OUTPUT_CAP);
       } catch (err) {
         content = err instanceof ToolError ? `Error: ${err.message}` : `Error: ${String(err)}`;
       }

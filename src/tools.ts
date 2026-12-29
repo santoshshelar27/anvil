@@ -1,6 +1,7 @@
 import path from "node:path";
 import { readdir, rm } from "node:fs/promises";
 import type { ToolCtx, ToolSpec } from "./types";
+import { isSandboxDenial, sandboxArgv } from "./sandbox";
 import { countOccurrences, escapesWorkspace, globToRegex, protectedPathReason, rel, resolveShell, shellArgs, subprocessEnv, toSlash, walkFiles } from "./util";
 
 export const TOOL_OUTPUT_CAP = 24_000;
@@ -238,7 +239,10 @@ async function runBash(args: any, ctx: ToolCtx): Promise<string> {
     if (d.re.test(command)) throw new ToolError(`blocked: ${d.why}`);
   }
   const shell = resolveShell();
-  const argv = shellArgs(shell, command);
+  const sandboxed = ctx.sandbox === "workspace";
+  // Wrapped before both spawn sites, so background tasks are sandboxed too. They get no
+  // escalation: a detached task is already running by the time a denial would surface.
+  const argv = sandboxArgv(ctx.cwd, shellArgs(shell, command));
   const bg = args.run_in_background === true || args.run_in_background === "true"; // some models send booleans as strings, which validateArgs allows
   if (bg) {
     const proc = Bun.spawn(argv, {
@@ -294,6 +298,11 @@ async function runBash(args: any, ctx: ToolCtx): Promise<string> {
     if (stdout) out += `stdout:\n${stdout}\n`;
     if (stderr) out += `stderr:\n${stderr}\n`;
     out += `exit: ${killed ? `killed (${killed})` : exitCode}`;
+    // The sandbox decides at syscall time, so a block cannot be predicted beforehand:
+    // run it, see EPERM, then offer the unsandboxed retry.
+    if (sandboxed && !killed && isSandboxDenial(out) && ctx.escalate) {
+      if (await ctx.escalate(`the OS sandbox blocked this: ${command}`)) return runBash(args, { ...ctx, sandbox: "off" });
+    }
     return out;
   } finally {
     clearTimeout(timer);

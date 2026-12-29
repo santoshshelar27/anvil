@@ -2,6 +2,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import type { Config, HookEvent, PermissionMode, ProviderConfig } from "./types";
+import type { SandboxMode } from "./sandbox";
 import { HOOK_EVENTS } from "./hooks";
 
 export const DEFAULT_CONFIG: Config = {
@@ -12,6 +13,7 @@ export const DEFAULT_CONFIG: Config = {
   max_turns: 50,
   hooks: [],
   mcpServers: {},
+  sandbox: "off",
 };
 
 export interface CliOverrides {
@@ -23,6 +25,7 @@ export interface CliOverrides {
   max_turns?: number;
   max_wall_time_min?: number;
   max_cost_usd?: number;
+  sandbox?: SandboxMode;
 }
 
 export interface LoadResult {
@@ -32,6 +35,7 @@ export interface LoadResult {
 
 const KINDS = new Set(["openai", "anthropic"]);
 const MODES = new Set(["default", "accept-edits", "plan", "full-auto"]);
+const SANDBOXES = new Set(["off", "workspace"]);
 
 async function readToml(file: string): Promise<Record<string, any> | null> {
   try {
@@ -71,6 +75,13 @@ function mergeToml(cfg: Config, data: Record<string, any>, warnings: string[], a
     }
     if (Array.isArray(p.allow)) cfg.allow.push(...p.allow.filter((x: any) => typeof x === "string"));
     if (Array.isArray(p.deny)) cfg.deny.push(...p.deny.filter((x: any) => typeof x === "string"));
+    // Home config only, like hooks: a cloned repo must not be able to weaken the
+    // user's safety posture by shipping its own .anvil/config.toml.
+    if (typeof p.sandbox === "string") {
+      if (!allowHooks) warnings.push("config: permissions.sandbox ignored outside ~/.anvil/config.toml");
+      else if (SANDBOXES.has(p.sandbox)) cfg.sandbox = p.sandbox as SandboxMode;
+      else warnings.push(`config: unknown sandbox "${p.sandbox}", ignored`);
+    }
   }
   if (data.budgets) for (const k of ["max_turns", "max_wall_time_min", "max_cost_usd"] as const)
     if (typeof data.budgets[k] === "number") cfg[k] = data.budgets[k];
@@ -145,6 +156,7 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   if (env.ANVIL_API_KEY) cfg.provider.api_key = env.ANVIL_API_KEY;
   if (env.ANVIL_MODE && MODES.has(env.ANVIL_MODE)) cfg.mode = env.ANVIL_MODE as PermissionMode;
   if (env.ANVIL_MAX_TURNS && Number.isFinite(Number(env.ANVIL_MAX_TURNS))) cfg.max_turns = Number(env.ANVIL_MAX_TURNS);
+  if (env.ANVIL_SANDBOX && SANDBOXES.has(env.ANVIL_SANDBOX)) cfg.sandbox = env.ANVIL_SANDBOX as SandboxMode;
 
   if (cli.kind && KINDS.has(cli.kind)) cfg.provider.kind = cli.kind;
   if (cli.model) cfg.provider.model = cli.model;
@@ -152,6 +164,7 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   if (cli.api_key) cfg.provider.api_key = cli.api_key;
   if (cli.mode && MODES.has(cli.mode)) cfg.mode = cli.mode;
   if (cli.max_turns && Number.isFinite(cli.max_turns)) cfg.max_turns = cli.max_turns;
+  if (cli.sandbox && SANDBOXES.has(cli.sandbox)) cfg.sandbox = cli.sandbox;
 
   // Auto-detect when no model configured. Note: ANTHROPIC_BASE_URL /
   // ANTHROPIC_AUTH_TOKEN are deliberately ignored — Claude Code itself sets
