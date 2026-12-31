@@ -215,7 +215,7 @@ export async function runTurn(opts: {
         return { role: "tool", tool_call_id: tc.id, name: tc.name, content };
       }
 
-      ui.toolBadge(tc.name, `${tool.kind}${subject ? ` ${subject.slice(0, 60)}` : ""}`);
+      if (!allRead) ui.toolBadge(tc.name, subject ? subject.slice(0, 80) : "");
       let content: string;
       const tTool = Date.now();
       try {
@@ -236,6 +236,7 @@ export async function runTurn(opts: {
         // what you want to measure.
         if (cfg.telemetry) await session.append("span", { name: `tool:${tc.name}`, ms: Date.now() - tTool });
       }
+      if (allRead) ui.toolBadge(tc.name, subject ? subject.slice(0, 80) : "");
       ui.resultLine(summarizeResult(tc.name, content));
       await session.append("tool_result", { tool_call_id: tc.id, name: tc.name, content });
       await runHooks(cfg.hooks, "postToolUse", { tool_name: tc.name, args, result: content.slice(0, 4000), cwd }, { matcher: tc.name, cwd, signal, warn: ui.warn });

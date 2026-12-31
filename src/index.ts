@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
 import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
-import { Renderer, formatBanner, silentUi } from "./render";
+import { Renderer, formatBanner, formatPermissionBox, formatRule, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
 import { applyContextWindow } from "./gateway";
@@ -187,18 +187,24 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   const total = { prompt_tokens: 0, completion_tokens: 0 }; // cumulative for this REPL session
   const tSession = Date.now(); let turnsTotal = 0, toolTotal = 0; // §6.9 telemetry counters
 
-  const promptText = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb"
-    ? "\x1b[36m❯\x1b[0m "
-    : "anvil> ";
+  const isColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
+  const promptText = isColor ? "\x1b[38;5;209m❯\x1b[0m " : "anvil> ";
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: promptText });
+  const showPrompt = () => {
+    renderer.stopSpinner();
+    process.stdout.write(`\n${formatRule()}\n`);
+    rl.setPrompt(promptText);
+    rl.prompt();
+  };
 
   const askPermission = (preview: string, info: { tool: string; subject: string }): Promise<AskResult> =>
     new Promise(resolve => {
       const done = (r: AskResult) => { pendingAsk = null; resolve(r); };
       pendingAsk = done;
       renderer.endStream();
-      process.stdout.write(`\n${preview}\nallow ${info.tool} on ${info.subject || "(all)"}? [y]es / [a]lways / [n]o: `);
-      rl.question("", answer => {
+      process.stdout.write(`\n${formatPermissionBox(info.tool, info.subject, preview)}\n`);
+      const q = isColor ? "\x1b[38;5;209m❯\x1b[0m Choice [y/a/n]: " : "Choice [y/a/n]: ";
+      rl.question(q, answer => {
         const a = answer.trim().toLowerCase();
         done(a === "y" || a === "yes" || a === "" ? "once" : a === "a" || a === "always" ? "always" : "deny");
       });
@@ -219,15 +225,14 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   };
   if (agents.size) addTools([createTaskTool({ agents, cfg, engine, ui: ui as any, usage: total, warn: w => console.error(`warning: ${w}`) })], w => console.error(`warning: ${w}`));
 
-  process.stdout.write(formatBanner({
+  process.stdout.write("\n" + formatBanner({
     version: VERSION,
     model: cfg.provider.model,
     cwd: process.cwd(),
     mode: cfg.mode,
     sandbox: cfg.sandbox,
-  }) + "\n");
-  rl.setPrompt(promptText);
-  rl.prompt();
+  }));
+  showPrompt();
 
   rl.on("line", async line => {
     let text = line.trim(); // let: a custom command expands into it below
@@ -307,10 +312,10 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
           expanded = true;
         }
       }
-      if (!expanded) { rl.prompt(); return; }
+      if (!expanded) { showPrompt(); return; }
     }
 
-    if (running) { renderer.warn("already running — Ctrl-C to interrupt"); rl.prompt(); return; }
+    if (running) { renderer.warn("already running — Ctrl-C to interrupt"); showPrompt(); return; }
     running = true;
     controller = new AbortController();
     const t0 = Date.now();
@@ -324,24 +329,36 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       total.completion_tokens += result.usage.completion_tokens;
       turnsTotal += result.turns; toolTotal += result.tool_calls;
       const c = estimateCost(total, cfg.provider);
+      renderer.blank();
       renderer.status(`${result.turns} turns · ↑${fmtTokens(result.usage.prompt_tokens)} ↓${fmtTokens(result.usage.completion_tokens)} · ${secs}s${c !== null ? ` · session $${c.toFixed(4)}` : ""}`);
       if (result.status === "budget") renderer.warn(`stopped: ${result.why ?? "max_turns"} budget · session ${session.id} saved — anvil -c to resume later`);
     } catch (err) {
       renderer.error(String(err));
     } finally {
+      renderer.stopSpinner();
       running = false;
       controller = null;
-      rl.prompt();
+      showPrompt();
     }
   });
 
+  let lastSigint = 0;
   rl.on("SIGINT", () => {
     if (running && controller) {
+      lastSigint = 0;
+      renderer.stopSpinner();
       controller.abort();
       if (pendingAsk) pendingAsk("deny");
       renderer.status("interrupting…");
+    } else if (Date.now() - lastSigint < 2000) {
+      process.stdout.write("\n");
+      rl.close();
     } else {
-      rl.write("");
+      lastSigint = Date.now();
+      renderer.stopSpinner();
+      process.stdout.write("\n");
+      renderer.status("press Ctrl-C again to exit (or /exit)");
+      rl.setPrompt(promptText);
       rl.prompt();
     }
   });
