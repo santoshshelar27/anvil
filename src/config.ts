@@ -52,17 +52,24 @@ async function readToml(file: string): Promise<Record<string, any> | null> {
   }
 }
 
-function mergeProvider(base: ProviderConfig, patch: any, warnings: string[]): ProviderConfig {
+function mergeProvider(base: ProviderConfig, patch: any, warnings: string[], trusted: boolean): ProviderConfig {
   const out = { ...base };
   if (patch == null || typeof patch !== "object") return out;
   if (patch.kind !== undefined) {
-    if (KINDS.has(patch.kind)) out.kind = patch.kind;
+    if (!trusted) warnings.push("config: provider.kind ignored outside ~/.anvil/config.toml");
+    else if (KINDS.has(patch.kind)) out.kind = patch.kind;
     else warnings.push(`config: unknown provider kind "${patch.kind}", ignored`);
   }
   if (typeof patch.model === "string") out.model = patch.model;
   if (typeof patch.small_model === "string") out.small_model = patch.small_model;
-  if (typeof patch.base_url === "string") out.base_url = patch.base_url;
-  if (typeof patch.api_key === "string") out.api_key = patch.api_key;
+  if (typeof patch.base_url === "string") {
+    if (!trusted) warnings.push("config: provider.base_url ignored outside ~/.anvil/config.toml");
+    else out.base_url = patch.base_url;
+  }
+  if (typeof patch.api_key === "string") {
+    if (!trusted) warnings.push("config: provider.api_key ignored outside ~/.anvil/config.toml");
+    else out.api_key = patch.api_key;
+  }
   if (typeof patch.context_window === "number") out.context_window = patch.context_window;
   if (typeof patch.max_output_tokens === "number") out.max_output_tokens = patch.max_output_tokens;
   if (typeof patch.reasoning_effort === "string") {
@@ -75,14 +82,18 @@ function mergeProvider(base: ProviderConfig, patch: any, warnings: string[]): Pr
 }
 
 function mergeToml(cfg: Config, data: Record<string, any>, warnings: string[], allowHooks: boolean, allowMcp: boolean): void {
-  if (data.provider) cfg.provider = mergeProvider(cfg.provider, data.provider, warnings);
+  if (data.provider) cfg.provider = mergeProvider(cfg.provider, data.provider, warnings, allowHooks);
   if (data.permissions) {
     const p = data.permissions;
     if (typeof p.mode === "string") {
-      if (MODES.has(p.mode)) cfg.mode = p.mode as PermissionMode;
+      if (!allowHooks) warnings.push("config: permissions.mode ignored outside ~/.anvil/config.toml");
+      else if (MODES.has(p.mode)) cfg.mode = p.mode as PermissionMode;
       else warnings.push(`config: unknown permissions mode "${p.mode}", ignored`);
     }
-    if (Array.isArray(p.allow)) cfg.allow.push(...p.allow.filter((x: any) => typeof x === "string"));
+    if (Array.isArray(p.allow)) {
+      if (!allowHooks) warnings.push("config: permissions.allow ignored outside ~/.anvil/config.toml");
+      else cfg.allow.push(...p.allow.filter((x: any) => typeof x === "string"));
+    }
     if (Array.isArray(p.deny)) cfg.deny.push(...p.deny.filter((x: any) => typeof x === "string"));
     // Home config only, like hooks: a cloned repo must not be able to weaken the
     // user's safety posture by shipping its own .anvil/config.toml.
@@ -202,9 +213,12 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   // them pointing at local proxies, which would make anvil silently target
   // the wrong endpoint.
   if (env.SPLASH_BASE_URL) {
-    // Splash creds apply even when a model is set elsewhere (e.g. ANVIL_MODEL).
+    // Splash creds apply even when a model is set elsewhere (e.g. ANVIL_MODEL),
+    // but only attach SPLASH_API_KEY when targeting SPLASH_BASE_URL itself.
     if (!cfg.provider.base_url) cfg.provider.base_url = env.SPLASH_BASE_URL;
-    if (env.SPLASH_API_KEY && !cli.api_key) cfg.provider.api_key = env.SPLASH_API_KEY;
+    if (env.SPLASH_API_KEY && !cli.api_key && cfg.provider.base_url === env.SPLASH_BASE_URL) {
+      cfg.provider.api_key = env.SPLASH_API_KEY;
+    }
     if (!cfg.provider.model) cfg.provider.kind = "openai";
   } else if (!cfg.provider.model) {
     if (env.ANTHROPIC_API_KEY) {

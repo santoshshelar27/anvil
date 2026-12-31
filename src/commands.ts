@@ -36,6 +36,10 @@ export async function loadCommands(dirs: string[], warn: (m: string) => void): P
         warn(`commands: ${name}: empty template — skipping`);
         continue;
       }
+      if (commands.has(name)) {
+        warn(`commands: ${name}: already loaded from higher-precedence directory — skipping duplicate`);
+        continue;
+      }
       commands.set(name, { name, description: meta.description ?? "", template: body.trim() });
     }
   }

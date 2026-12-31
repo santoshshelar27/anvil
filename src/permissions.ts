@@ -1,5 +1,5 @@
 import type { PermissionMode, ToolKind } from "./types";
-import { matchAllowPattern } from "./util";
+import { hasShellMeta, matchAllowPattern } from "./util";
 
 export type Verdict = { action: "allow" | "ask" | "deny"; reason: string };
 
@@ -19,8 +19,12 @@ export class PermissionEngine {
     for (const p of this.deny) {
       if (matchAllowPattern(p, name, subject)) return { action: "deny", reason: `denied by pattern "${p}"` };
     }
-    for (const p of [...this.allow, ...this.sessionAllow]) {
-      if (matchAllowPattern(p, name, subject)) return { action: "allow", reason: `allowed by pattern "${p}"` };
+    // Do not let bash allow rules auto-approve chained commands, substitutions,
+    // redirections, or newlines (e.g. `bash(git *)` must not allow `git status; id`).
+    if (!(name === "bash" && hasShellMeta(subject))) {
+      for (const p of [...this.allow, ...this.sessionAllow]) {
+        if (matchAllowPattern(p, name, subject)) return { action: "allow", reason: `allowed by pattern "${p}"` };
+      }
     }
     if (kind === "read") return { action: "allow", reason: "read-only tool" };
     // Containment is already enforced inside write/edit/apply_patch by escapesWorkspace, so

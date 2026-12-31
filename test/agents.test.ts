@@ -44,14 +44,14 @@ describe("loadAgents", () => {
     expect(a.prompt).toBe("just a prompt");
   });
 
-  test("later dirs override earlier ones by name", async () => {
+  test("earlier dirs take precedence over later ones by name (global beats project)", async () => {
     await mkdir(path.join(dir, "home"));
     await mkdir(path.join(dir, "project"));
     await writeFile(path.join(dir, "home", "reviewer.md"), "---\ndescription: global\n---\nglobal body");
     await writeFile(path.join(dir, "project", "reviewer.md"), "---\ndescription: repo\n---\nrepo body");
     const agents = await loadAgents([path.join(dir, "home"), path.join(dir, "project")], noop);
     expect(agents.size).toBe(1);
-    expect(agents.get("reviewer")!.description).toBe("repo");
+    expect(agents.get("reviewer")!.description).toBe("global");
   });
 
   test("empty prompt is skipped with a warning; a missing dir is not an error", async () => {

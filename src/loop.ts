@@ -1,7 +1,8 @@
+import path from "node:path";
 import type { ChatMessage, Config, GatewayEvent, ToolCall, ToolSpec } from "./types";
 import { streamChat, GatewayError } from "./gateway";
 import { TOOLS, toolByName, validateArgs, TOOL_OUTPUT_CAP, ToolError } from "./tools";
-import { truncate, estimateCost } from "./util";
+import { escapesWorkspace, truncate, estimateCost } from "./util";
 import { compactHistory, microCompactHistory } from "./compaction";
 import { historyTokens } from "./ledger";
 import { runHooks } from "./hooks";
@@ -25,10 +26,14 @@ export type RunResult = {
   usage: { prompt_tokens: number; completion_tokens: number };
 };
 
+function patchPaths(patch: string): string[] {
+  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: ([^\r\n]+)/gm)].map(m => m[1].trim());
+}
+
 function subjectFor(name: string, args: any): string {
   if (name === "bash") return String(args.command ?? "");
   if (name === "apply_patch") {
-    const paths = [...String(args.patch ?? "").matchAll(/^\*\*\* (?:Add|Update|Delete) File: ([^\r\n]+)/gm)].map(m => m[1].trim());
+    const paths = patchPaths(String(args.patch ?? ""));
     return paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` (+${paths.length - 3} more)` : "");
   }
   if (name === "write" || name === "edit" || name === "read" || name === "ls") return String(args.path ?? "");
@@ -202,6 +207,27 @@ export async function runTurn(opts: {
       const subject = subjectFor(tc.name, args);
 
       let verdict = engine.evaluate(tc.name, tool.kind, subject);
+      // For apply_patch, evaluate every file path individually so deny rules cannot be
+      // bypassed by putting a denied file after the 3rd entry in subjectFor().
+      if (tc.name === "apply_patch") {
+        const allPaths = patchPaths(String(args.patch ?? ""));
+        if (allPaths.length > 3) {
+          let worst = verdict;
+          for (const fp of allPaths) {
+            const v = engine.evaluate(tc.name, tool.kind, fp);
+            if (v.action === "deny") { worst = v; break; }
+            if (v.action === "ask" && worst.action === "allow") worst = v;
+          }
+          verdict = worst;
+        }
+      }
+      // Ask before any read or ls outside the working directory.
+      if ((tc.name === "read" || tc.name === "ls") && verdict.action === "allow") {
+        const target = path.resolve(cwd, subject || ".");
+        if (target !== cwd && escapesWorkspace(cwd, target)) {
+          verdict = { action: "ask", reason: "read outside working directory" };
+        }
+      }
       if (verdict.action === "ask") {
         const answer = signal.aborted ? "deny" : await ui.askPermission(previewFor(tc.name, args), { tool: tc.name, subject, signal });
         verdict = answer === "deny" ? { action: "deny", reason: "user declined" } : { action: "allow", reason: `user chose "${answer}"` };

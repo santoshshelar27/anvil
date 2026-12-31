@@ -9,9 +9,10 @@ API — with **zero runtime dependencies**, local-first session logs, and explic
 [![Bun](https://img.shields.io/badge/bun-%E2%89%A51.0-black.svg)](https://bun.sh)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20client-purple.svg)](#mcp-servers)
 
-> **Privacy-first by design:** Your code never leaves your machine unless you point Anvil at a
-> cloud endpoint. Telemetry is **off by default**. Hooks and MCP servers load **only** from your
-> home config (`~/.anvil/config.toml`), never from a cloned repository.
+> **Install the compiled binary (`dist/anvil`), not `bun link` or `bun src/index.ts`.**
+> `bun run build` compiles with `--no-compile-autoload-bunfig --no-compile-autoload-dotenv` so a
+> cloned repository's `bunfig.toml` or `.env` cannot run code or inject environment variables at
+> startup. Running from source (`bun link` / `bun src/index.ts`) does **not** get that protection.
 
 ---
 
@@ -237,20 +238,31 @@ Anvil uses layered defenses designed for daily developer work:
 
 ### Built-In Protections
 
-- **Hard-deny list (`bash`):** Always blocks `rm -rf /`, `mkfs`, raw `dd`, fork bombs, power
-  commands, `chmod 777 /`, force pushes, and package/release publishing — even in `full-auto`.
-- **Protected-path guards (`read`, `write`, `edit`, `apply_patch`):** Blocks `.env`, `.git/`,
-  `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, and OS system paths.
-- **Fail-closed workspace containment:** `escapesWorkspace()` resolves symlinks and fails closed
-  if a path cannot be resolved.
-- **Credential isolation:** Child processes (`bash`, hooks, and MCP servers) never inherit provider
-  API keys (`subprocessEnv()` strips 12 known credential env vars).
-- **Clone-and-open safety:** Hooks, MCP servers, `permissions.sandbox`, and `[telemetry]` load
-  **only** from `~/.anvil/config.toml` — cloning a repo can never auto-run commands.
+- **Hard-deny guardrail (`bash`):** Best-effort guardrail (not OS-level protection) that blocks
+  common destructive patterns such as `rm -rf /`, `rm -r -f /`, `rm -rf /*`, `mkfs`, raw `dd`,
+  fork bombs, power commands, `chmod 777 /`, force pushes (including `+ref`), and package/release
+  publishing — even in `full-auto`. Use `--sandbox workspace` on macOS for OS-level isolation.
+- **Protected-path guards (`read`, `write`, `edit`, `apply_patch`, `grep`, `glob`, `ls`):** Blocks
+  `.env`, `.anvil.env`, `.git/`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`,
+  `~/.azure`, `~/.anvil/`, and OS system paths. Reading or listing outside the workspace requires
+  approval.
+- **Fail-closed workspace containment:** `escapesWorkspace()` checks symlinks (including dangling
+  symlinks and loops) with `lstatSync` and fails closed if a path cannot be resolved.
+- **Credential isolation:** Child processes (`bash`, hooks, and MCP servers) strip known provider
+  keys and credential-shaped env vars (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
+  `SECRET_ACCESS_KEY`, `AUTH_TOKEN`).
+- **Allow-rule chaining guard:** `bash(...)` allow patterns never auto-approve commands containing
+  `;`, `&`, `|`, `$(`, backticks, `>`, or newlines.
+- **Project-config hardening:** Hooks, MCP servers, `permissions.sandbox`, `permissions.mode`,
+  `permissions.allow`, `provider.base_url`, `provider.kind`, `provider.api_key`, and `[telemetry]`
+  load **only** from `~/.anvil/config.toml` — a project's `./.anvil/config.toml` cannot weaken
+  permissions or redirect your API key. Global agents, skills, and commands take precedence over
+  same-named project entries.
 - **Session security:** Session logs are owner-only (`0700` dir / `0600` files), session IDs are
-  validated against path traversal, and write-time redaction masks `sk-…`, `gh[pousr]_…`,
-  `github_pat_…`, `AKIA…`, `xox…`, `AIza…`, `hf_…`, `npm_…`, and PEM private keys. *(Redaction is
-  shape-based, not exhaustive — treat session logs as sensitive.)*
+  validated against path traversal, and write-time redaction masks common token shapes (`sk-…`,
+  `sk_live_…`, `gh[pousr]_…`, `github_pat_…`, `glpat-…`, `AKIA…`, `xox…`, `AIza…`, `hf_…`,
+  `npm_…`, JWTs, and PEM private keys) plus the active `api_key`. *(Redaction is shape-based, not
+  exhaustive — treat session logs as sensitive.)*
 
 ### OS-Level Sandboxing (macOS Only, Opt-In)
 
@@ -347,7 +359,7 @@ Latest measured results against **`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS`** (loca
 ## Development
 
 ```bash
-bun test          # 234 unit tests, no network
+bun test          # 242 unit tests, no network
 bun run build     # compile self-contained binary to dist/anvil
 bun run eval --list
 bun run report

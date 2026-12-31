@@ -45,6 +45,10 @@ export async function loadSkills(dirs: string[], warn: (m: string) => void): Pro
         warn(`skills: ${name}: empty body — skipping`);
         continue;
       }
+      if (skills.has(name)) {
+        warn(`skills: ${name}: already loaded from higher-precedence directory — skipping duplicate`);
+        continue;
+      }
       skills.set(name, { name, description: meta.description, file });
     }
   }

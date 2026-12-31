@@ -61,6 +61,10 @@ export async function loadAgents(dirs: string[], warn: (m: string) => void): Pro
         warn(`agents: ${e.name}: empty prompt — skipping`);
         continue;
       }
+      if (agents.has(name)) {
+        warn(`agents: ${name}: already loaded from higher-precedence directory — skipping duplicate`);
+        continue;
+      }
       agents.set(name, {
         name,
         description: meta.description ?? "",

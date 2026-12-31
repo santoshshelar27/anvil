@@ -36,6 +36,7 @@ export async function runDoctor(cli: any, version: string): Promise<number> {
     base_url: cli.base_url,
     api_key: cli.api_key,
     mode: cli.mode,
+    sandbox: cli.sandbox,
   });
   for (const w of warnings) warn("config warning", w);
 

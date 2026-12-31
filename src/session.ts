@@ -24,15 +24,24 @@ export type SessionEvent = { ts: string; type: string; [key: string]: any };
 // "risk-" from matching; the lookahead lets a key end in "-" without losing the boundary.
 const SECRET = [
   /\bsk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g, // OpenAI, Anthropic (sk-ant-…)
+  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/g, // Stripe live/test keys
   /\bgh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // GitHub classic tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/g, // GitHub fine-grained PATs
+  /\bglpat-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g, // GitLab personal access tokens
   /\bAKIA[0-9A-Z]{16}(?![0-9A-Z])/g, // AWS access key ids
   /\bxox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g, // Slack tokens
   /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, // Google API keys
   /\bhf_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // Hugging Face tokens
   /\bnpm_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // npm access tokens
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g, // JWTs
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, // PEM private keys
 ];
+
+const LITERAL_SECRETS = new Set<string>();
+
+export function registerSecret(value: string | undefined): void {
+  if (value && value.length >= 6) LITERAL_SECRETS.add(value);
+}
 
 // Session ids become filenames under SESSION_DIR, so reject separators and parent refs.
 export function isValidSessionId(id: string): boolean {
@@ -42,7 +51,11 @@ export function isValidSessionId(id: string): boolean {
 // Mask secrets at every depth. append() is the only write path, so this is the one place a
 // credential has to pass through on its way to disk.
 export function redact(value: any): any {
-  if (typeof value === "string") return SECRET.reduce((s, re) => s.replace(re, "[redacted]"), value);
+  if (typeof value === "string") {
+    let out = SECRET.reduce((s, re) => s.replace(re, "[redacted]"), value);
+    for (const secret of LITERAL_SECRETS) out = out.replaceAll(secret, "[redacted]");
+    return out;
+  }
   if (Array.isArray(value)) return value.map(redact);
   if (value && typeof value === "object") {
     const out: Record<string, any> = {};

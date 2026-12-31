@@ -75,13 +75,22 @@ function wrapLine(s: string, max: number): string[] {
   return out;
 }
 
+const stripControls = (s: string): string =>
+  s
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "") // OSC sequences
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "") // CSI sequences
+    .replace(/\x1b[@-_]/g, "") // 2-byte escapes
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ""); // C0 controls except \t and \n
+
 export function formatPermissionBox(tool: string, subject: string, preview: string): string {
   const w = Math.min(termWidth() - 4, 88);
   const label = TOOL_LABELS[tool] ?? tool;
   const maxSubj = Math.max(12, w - 10 - label.length);
-  const header = `${yellow("?")} ${bold("Allow")} ${cyan(label)}${subject ? ` ${dim(clipPlain(subject, maxSubj))}` : ""}`;
+  const safeSubject = stripControls(subject);
+  const safePreview = stripControls(preview);
+  const header = `${yellow("?")} ${bold("Allow")} ${cyan(label)}${safeSubject ? ` ${dim(clipPlain(safeSubject, maxSubj))}` : ""}`;
   // Wrap long commands instead of truncating so the user sees the full action before approving.
-  const previewLines = (preview || "")
+  const previewLines = (safePreview || "")
     .split("\n")
     .flatMap(l => wrapLine(l, w))
     .slice(0, 16);

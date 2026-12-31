@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -26,9 +26,14 @@ const CREDENTIAL_ENV = [
   "HF_TOKEN",
 ];
 
+const CREDENTIAL_ENV_RE = /(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD|SECRET_ACCESS_KEY|AUTH_TOKEN)$/i;
+
 export function subprocessEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = { ...process.env };
   for (const k of CREDENTIAL_ENV) delete env[k];
+  for (const k of Object.keys(env)) {
+    if (CREDENTIAL_ENV_RE.test(k)) delete env[k];
+  }
   return Object.assign(env, extra);
 }
 
@@ -78,15 +83,25 @@ export function escapesWorkspace(cwd: string, p: string): boolean {
   // outside. Resolve the nearest existing ancestor of both sides and re-check — the same
   // technique protectedPathReason uses, for the same reason.
   let b = p;
-  while (!existsSync(b)) {
-    const parent = path.dirname(b);
-    if (parent === b) break;
-    b = parent;
+  let suffix = "";
+  while (true) {
+    try {
+      // lstatSync detects dangling symlinks and symlink loops (unlike existsSync,
+      // which returns false for broken symlinks and would walk up to a safe parent).
+      lstatSync(b);
+      break;
+    } catch {
+      const parent = path.dirname(b);
+      if (parent === b) break;
+      suffix = path.sep + path.basename(b) + suffix;
+      b = parent;
+    }
   }
   try {
-    return escaped(realpathSync(cwd), realpathSync(b) + p.slice(b.length));
+    return escaped(realpathSync(cwd), realpathSync(b) + suffix);
   } catch {
-    // Fail closed: if we cannot resolve the real path, treat it as escaping the workspace.
+    // Fail closed: if we cannot resolve the real path (including dangling symlinks
+    // or symlink loops), treat it as escaping the workspace.
     return true;
   }
 }
@@ -111,6 +126,12 @@ export function globToRegex(glob: string): RegExp {
     else src += c;
   }
   return new RegExp(`^${src}$`);
+}
+
+// True when a bash command uses shell chaining, substitution, redirection, or
+// newlines — allow rules must not auto-approve these.
+export function hasShellMeta(command: string): boolean {
+  return /(?:[;&|`>\r\n]|\$\()/.test(command);
 }
 
 // Patterns look like `bash(git *)` or a bare tool name.
@@ -217,15 +238,23 @@ export function protectedPathReason(p: string): string | null {
   // re-check the real path.
   // shortcut: lexical against a symlink swapped in after this check; the P3 sandbox covers that.
   let cur = p;
-  while (!existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) return null;
-    cur = parent;
+  let suffix = "";
+  while (true) {
+    try {
+      lstatSync(cur);
+      break;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      suffix = path.sep + path.basename(cur) + suffix;
+      cur = parent;
+    }
   }
   try {
-    return protectedPathCheck(realpathSync(cur) + p.slice(cur.length));
+    return protectedPathCheck(realpathSync(cur) + suffix);
   } catch {
-    return null;
+    // Fail closed on unresolvable symlinks (dangling or ELOOP).
+    return "unresolvable path";
   }
 }
 
@@ -238,11 +267,11 @@ function protectedPathCheck(p: string): string | null {
   const segs = s.split("/");
   if (segs.includes(".git")) return "inside .git directory";
   const base = segs[segs.length - 1];
-  if (/^\.env($|.)/.test(base)) return "dotenv secret file";
+  if (/^\.env($|.)/.test(base) || base === ".anvil.env") return "dotenv secret file";
   const home = toSlash(homedir()).toLowerCase();
   if (s.startsWith(home + "/")) {
     const rest = s.slice(home.length + 1);
-    for (const d of [".ssh/", ".aws/", ".gnupg/", ".kube/", ".config/gcloud/", ".azure/"]) {
+    for (const d of [".ssh/", ".aws/", ".gnupg/", ".kube/", ".config/gcloud/", ".azure/", ".anvil/"]) {
       if (rest.startsWith(d)) return `credential directory ~/${d.replace(/\/$/, "")}`;
     }
   }

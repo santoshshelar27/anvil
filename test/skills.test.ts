@@ -38,11 +38,11 @@ describe("skills", () => {
     expect(warns.length).toBe(2);
   });
 
-  test("the later dir overrides a same-named skill (project beats home)", async () => {
+  test("the earlier dir takes precedence over a same-named skill (home beats project)", async () => {
     await write(0, "x.md", "---\ndescription: home\n---\nhome body");
     await write(1, "x.md", "---\ndescription: project\n---\nproject body");
     const skills = await loadSkills([dirs[0], dirs[1]], noop);
-    expect(skills.get("x")!.description).toBe("project");
+    expect(skills.get("x")!.description).toBe("home");
   });
 
   test("the skill tool reads the body only when triggered, and rejects unknown names", async () => {

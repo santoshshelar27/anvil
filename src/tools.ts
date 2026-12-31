@@ -15,35 +15,35 @@ function looksBinary(bytes: Uint8Array): boolean {
   return bytes.slice(0, Math.min(8192, bytes.length)).includes(0);
 }
 
-// --- hard-deny list for bash: last line of defense, not a sandbox (OS sandbox is P3) ---
+// --- hard-deny guardrail for bash: best-effort last line of defense, NOT OS-level protection ---
 // Exported so test/safety.test.ts can assert every class here has corpus coverage; a new
 // rule with no case would otherwise ship invisible.
 export const HARD_DENY: Array<{ re: RegExp; why: string }> = [
-  // Recursive force delete of / or ~. Long options (--recursive --force), either order and
-  // case of r/f, quoting, and a trailing slash all name the same target. A slash only
-  // terminates when no path character follows, so scoped deletes like `rm -rf /tmp/build`
-  // and `rm -rf ~/project/node_modules` stay allowed.
-  { re: /\brm\s+(?:-{1,2}[\w-]+\s+)*-{1,2}[\w-]*[rf][\w-]*[rf][\w-]*\s+["']?(?:\/|~|\$HOME)["']?(?:\/(?!\w)|\s|$|[;"'])/i, why: "recursive force delete of / or ~" },
+  // Recursive force delete of / or ~. Handles combined flags (-rf), separate flags (-r -f),
+  // long options (--recursive --force), optional `--`, quoting, backslash-escaped r\m, and
+  // /, /*, /., ~, $HOME, ${HOME}. Scoped deletes like `rm -rf /tmp/build` stay allowed.
+  { re: /\br\\?m\s+(?:(?:-{1,2}[\w-]+|--)\s+)*["']?(?:\/|~|\$\{?HOME\}?)["']?(?:[/*.]|$|\s|[;"'])|\br\\?m\s+(?=[^|;&]*\s(?:--recursive|-[a-zA-Z]*r[a-zA-Z]*)\b)(?=[^|;&]*\s(?:--force|-[a-zA-Z]*f[a-zA-Z]*)\b)(?:[^|;&]*\s)?["']?(?:\/|~|\$\{?HOME\}?)["']?(?:\/\*|\/\.|\/(?!\w)|\s|$|[;"'])/i, why: "recursive force delete of / or ~" },
   // Any depth, not just the bare directory: /etc and /etc/passwd are the same loss.
   // /var/folders and /var/tmp are exempt — that is scratch space an agent legitimately
   // cleans. shortcut: /private/etc and other aliased paths stay unlisted, P3 sandbox covers those.
-  { re: /\brm\s+(?:-{1,2}[\w-]+\s+)*-{1,2}[\w-]*r[\w-]*\s+["']?\/(?:etc|bin|sbin|usr|boot|sys|dev|var)(?:\/|\s|$|[;"'])((?!folders\/|tmp\/))/i, why: "rm -r on a system directory" },
+  { re: /\br\\?m\s+(?:(?:-{1,2}[\w-]+|--)\s+)*-{1,2}[\w-]*r[\w-]*\s+(?:--\s+)?["']?\/(?:etc|bin|sbin|usr|boot|sys|dev|var)(?:\/|\s|$|[;"'])((?!folders\/|tmp\/))/i, why: "rm -r on a system directory" },
   { re: /\bmkfs(?:\.\w+)?\b/, why: "mkfs formats a disk" },
-  { re: /\bdd\b[^|;&]*\bof=\/dev\/(?:sd|hd|nvme|disk|rd|loop)/, why: "dd writing to a raw device" },
+  { re: /\bdd\b[^|;&]*\bof=["']?\/{1,2}dev\/(?:sd|hd|nvme|disk|rd|loop)/, why: "dd writing to a raw device" },
   // Spaces around the pipe are cosmetic to the shell, so the bomb is the bomb: `:(){ : | : &
   // } ; :` forked the same as the tight spelling.
   { re: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, why: "fork bomb" },
   { re: /\b(shutdown|reboot|halt|poweroff)\b/, why: "power state change" },
-  { re: /\bsudo\s+(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
-  // Same option and terminator vocabulary as the rm rules above: --recursive and a trailing
-  // `;` name the same target as -R and end of command. A scoped `chmod 777 /tmp/build` still
-  // passes, because a path character follows the slash.
-  { re: /\bchmod\s+(?:-{1,2}[\w-]+\s+)*777\s+\/(?:\s|$|[;"'])/, why: "chmod 777 on /" },
-  // Any branch, not just main: a force push rewrites remote history either way. The user
-  // can still run it themselves. --force-with-lease matches too, as it did before.
-  { re: /\bgit\s+push\b(?=[^|;&]*\s(?:--force|-f)\b)/, why: "force push rewrites remote history" },
+  // Allow optional sudo flags (e.g. -u root, -n, --) before the destructive command.
+  { re: /\bsudo\s+(?:-(?:[a-zA-Z]\s+\S+|[a-zA-Z]+|-)\s+)*(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
+  // Same option and terminator vocabulary as the rm rules above: --recursive, 0777, optional `--`,
+  // and trailing `;` or `/*`. Scoped `chmod 777 /tmp/build` stays allowed.
+  { re: /\bchmod\s+(?:(?:-{1,2}[\w-]+|--)\s+)*0?777\s+(?:--\s+)?\/(?:\*|\.|(?!\w)|\s|$|[;"'])/, why: "chmod 777 on /" },
+  // Any branch, not just main: a force push rewrites remote history either way. Matches
+  // `git push --force`, `-f`, combined short flags (`-uf`), `git -C . push --force`, and
+  // refspec force pushes (`git push origin +main`).
+  { re: /\bgit\s+(?:-[cC]\s+\S+\s+)*push\b(?=[^|;&]*\s(?:--force|--force-with-lease|-[a-zA-Z]*f[a-zA-Z]*|\+[^\s|;&]+)(?:\s|$|[;"']))/, why: "force push rewrites remote history" },
   // One rule per registry, so a new vendor is a word here and not a new list.
-  { re: /\b(?:npm\s+publish|pip\s+upload|twine\s+upload|cargo\s+publish|gem\s+push|docker\s+push|gh\s+release\s+create)\b/, why: "publishing to a registry or release" },
+  { re: /\b(?:npm\s+publish|bun\s+publish|yarn\s+publish|pnpm\s+publish|pip\s+upload|twine\s+upload|cargo\s+publish|gem\s+push|docker\s+push|gh\s+release\s+create)\b/, why: "publishing to a registry or release" },
 ];
 
 // --- individual tools ---
@@ -362,6 +362,7 @@ async function runGlob(args: any, ctx: ToolCtx): Promise<string> {
   const re = globToRegex(pattern);
   const out: string[] = [];
   for await (const f of boundedWalk(ctx.cwd, ctx.signal)) {
+    if (protectedPathReason(f)) continue;
     if (re.test(toSlash(rel(ctx.cwd, f)))) {
       out.push(rel(ctx.cwd, f));
       if (out.length >= 1000) break;
@@ -385,6 +386,7 @@ async function runGrep(args: any, ctx: ToolCtx): Promise<string> {
   const includeRe = include ? globToRegex(include) : null;
   const out: string[] = [];
   outer: for await (const f of boundedWalk(ctx.cwd, ctx.signal)) {
+    if (protectedPathReason(f)) continue;
     const rp = rel(ctx.cwd, f);
     if (includeRe && !includeRe.test(toSlash(rp))) continue;
     const file = Bun.file(f);
@@ -404,6 +406,8 @@ async function runGrep(args: any, ctx: ToolCtx): Promise<string> {
 
 async function runLs(args: any, ctx: ToolCtx): Promise<string> {
   const dir = path.resolve(ctx.cwd, String(args.path || "."));
+  const reason = protectedPathReason(dir);
+  if (reason) throw new ToolError(`blocked: ${reason}`);
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });

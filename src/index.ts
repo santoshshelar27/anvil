@@ -4,7 +4,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
-import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
+import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown, registerSecret } from "./session";
 import { Renderer, StatusBar, formatBanner, formatFooter, formatPermissionBox, formatRule, silentUi } from "./render";
 import { FullScreenTui } from "./tui";
 import { runDoctor, runUpgrade } from "./doctor";
@@ -795,7 +795,9 @@ async function main(): Promise<void> {
   const { config: cfg, warnings } = await loadConfig({
     kind: cli.kind, model: cli.model, base_url: cli.base_url, api_key: cli.api_key,
     mode: cli.mode, max_turns: cli.max_turns,
+    sandbox: cli.sandbox, telemetry: cli.telemetry, telemetry_url: cli.telemetry_url,
   });
+  registerSecret(cfg.provider.api_key);
   for (const w of warnings) console.error(`warning: ${w}`);
   if (!cfg.provider.model) {
     console.error("no model configured. Set ANVIL_MODEL, or --model, or SPLASH_BASE_URL/ANTHROPIC_API_KEY/OPENAI_API_KEY.");

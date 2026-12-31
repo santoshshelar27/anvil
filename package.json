@@ -13,7 +13,7 @@
     "report": "bun scripts/eval-report.ts",
     "retention": "bun scripts/retention.ts",
     "injection": "bun scripts/injection.ts",
-    "build": "bun build src/index.ts --compile --outfile dist/anvil"
+    "build": "bun build src/index.ts --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --outfile dist/anvil"
   },
   "license": "Apache-2.0"
 }
