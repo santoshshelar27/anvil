@@ -152,6 +152,8 @@ for cheaper background compaction summaries. **Never put real API keys in a TOML
 
 ```bash
 anvil                              # interactive REPL in current repo
+anvil code                         # same as above (explicit launch alias)
+anvil code /path/to/repo           # start REPL inside a specific repo
 anvil "explain src/index.ts"       # headless one-shot
 anvil -p "fix the failing test"    # explicit headless mode
 echo "summarize changes" | anvil -p

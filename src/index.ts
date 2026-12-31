@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import readline from "node:readline";
+import path from "node:path";
 import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
@@ -27,6 +28,7 @@ const HELP = `anvil — terminal AI coding agent (MVP)
 
 Usage:
   anvil                          interactive REPL in the current directory
+  anvil code [dir]               interactive REPL in the current directory (or [dir])
   anvil "task"                   headless one-shot
   anvil -p "task"                headless one-shot (explicit)
   echo "task" | anvil -p         read task from stdin
@@ -347,6 +349,23 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
 
 async function main(): Promise<void> {
   const { cli, task } = parseArgs(Bun.argv.slice(2));
+
+  // `anvil code [dir]` is an explicit interactive-launch alias (mirrors `claude`).
+  if (!cli.print && task[0] === "code") {
+    if (task.length > 2) {
+      console.error("usage: anvil code [dir]");
+      process.exit(2);
+    }
+    if (task[1]) {
+      const target = path.resolve(task[1]);
+      if (!existsSync(target)) {
+        console.error(`directory not found: ${target}`);
+        process.exit(2);
+      }
+      process.chdir(target);
+    }
+    task.length = 0;
+  }
 
   const { config: cfg, warnings } = await loadConfig({
     kind: cli.kind, model: cli.model, base_url: cli.base_url, api_key: cli.api_key,
