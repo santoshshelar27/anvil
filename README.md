@@ -9,6 +9,8 @@ API — with **zero runtime dependencies**, local-first session logs, and explic
 [![Bun](https://img.shields.io/badge/bun-%E2%89%A51.0-black.svg)](https://bun.sh)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20client-purple.svg)](#mcp-servers)
 
+![Anvil terminal UI](./anvil-ui.png)
+
 > **Install the compiled binary (`dist/anvil`), not `bun link` or `bun src/index.ts`.**
 > `bun run build` compiles with `--no-compile-autoload-bunfig --no-compile-autoload-dotenv` so a
 > cloned repository's `bunfig.toml` or `.env` cannot run code or inject environment variables at
