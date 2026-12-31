@@ -231,6 +231,9 @@ async function* once(
       stream: true,
       stream_options: { include_usage: true },
     };
+    if (provider.reasoning_effort && provider.reasoning_effort !== "off") {
+      body.reasoning_effort = provider.reasoning_effort;
+    }
     if (tools.length) {
       body.tools = tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
     }

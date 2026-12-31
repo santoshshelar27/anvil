@@ -32,6 +32,27 @@ export function subprocessEnv(extra: Record<string, string> = {}): Record<string
   return Object.assign(env, extra);
 }
 
+// Kill a spawned child and its entire process tree on both POSIX and Windows.
+// Windows has no negative-PID process-group kill, so use `taskkill /T /F /PID`.
+export function killProcessTree(proc: { pid: number; kill: () => void }): void {
+  if (process.platform === "win32") {
+    try {
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" });
+      return;
+    } catch {
+      /* fall through to direct kill */
+    }
+  } else {
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+      return;
+    } catch {
+      /* fall through to direct kill */
+    }
+  }
+  try { proc.kill(); } catch { /* already gone */ }
+}
+
 // --- paths ---
 
 export function toSlash(p: string): string {

@@ -1,0 +1,21 @@
+{
+  "version": "<VERSION>",
+  "description": "Local-first terminal AI coding agent with zero runtime dependencies",
+  "homepage": "https://github.com/santoshshelar27/anvil",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/santoshshelar27/anvil/releases/download/v<VERSION>/anvil-windows-x64.exe#/anvil.exe",
+      "hash": "<SHA256_WINDOWS_X64>"
+    }
+  },
+  "bin": "anvil.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/santoshshelar27/anvil/releases/download/v$version/anvil-windows-x64.exe#/anvil.exe"
+      }
+    }
+  }
+}

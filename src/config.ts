@@ -40,6 +40,7 @@ export interface LoadResult {
 const KINDS = new Set(["openai", "anthropic"]);
 const MODES = new Set(["default", "accept-edits", "plan", "full-auto"]);
 const SANDBOXES = new Set(["off", "workspace"]);
+const EFFORTS = new Set(["off", "low", "medium", "high"]);
 
 async function readToml(file: string): Promise<Record<string, any> | null> {
   try {
@@ -64,6 +65,10 @@ function mergeProvider(base: ProviderConfig, patch: any, warnings: string[]): Pr
   if (typeof patch.api_key === "string") out.api_key = patch.api_key;
   if (typeof patch.context_window === "number") out.context_window = patch.context_window;
   if (typeof patch.max_output_tokens === "number") out.max_output_tokens = patch.max_output_tokens;
+  if (typeof patch.reasoning_effort === "string") {
+    if (EFFORTS.has(patch.reasoning_effort)) out.reasoning_effort = patch.reasoning_effort as ProviderConfig["reasoning_effort"];
+    else warnings.push(`config: unknown reasoning_effort "${patch.reasoning_effort}", ignored`);
+  }
   if (typeof patch.input_price === "number") out.input_price = patch.input_price;
   if (typeof patch.output_price === "number") out.output_price = patch.output_price;
   return out;
@@ -167,6 +172,7 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   if (env.ANVIL_SMALL_MODEL) cfg.provider.small_model = env.ANVIL_SMALL_MODEL;
   if (env.ANVIL_BASE_URL) cfg.provider.base_url = env.ANVIL_BASE_URL;
   if (env.ANVIL_API_KEY) cfg.provider.api_key = env.ANVIL_API_KEY;
+  if (env.ANVIL_EFFORT && EFFORTS.has(env.ANVIL_EFFORT)) cfg.provider.reasoning_effort = env.ANVIL_EFFORT as ProviderConfig["reasoning_effort"];
   if (env.ANVIL_MODE && MODES.has(env.ANVIL_MODE)) cfg.mode = env.ANVIL_MODE as PermissionMode;
   if (env.ANVIL_MAX_TURNS && Number.isFinite(Number(env.ANVIL_MAX_TURNS))) cfg.max_turns = Number(env.ANVIL_MAX_TURNS);
   if (env.ANVIL_SANDBOX && SANDBOXES.has(env.ANVIL_SANDBOX)) cfg.sandbox = env.ANVIL_SANDBOX as SandboxMode;

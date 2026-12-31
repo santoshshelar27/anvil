@@ -38,6 +38,8 @@ export type ToolSpec = {
 
 export type ProviderKind = "openai" | "anthropic";
 
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
+
 export type ProviderConfig = {
   kind: ProviderKind;
   model: string;
@@ -47,6 +49,7 @@ export type ProviderConfig = {
   api_key?: string;
   context_window?: number;
   max_output_tokens?: number;
+  reasoning_effort?: ReasoningEffort;
   // USD per 1M tokens — enables cost estimates in the headless footer and /stats.
   input_price?: number;
   output_price?: number;

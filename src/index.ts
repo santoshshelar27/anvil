@@ -5,7 +5,9 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
 import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
-import { Renderer, formatBanner, formatFooter, formatPermissionBox, formatRule, silentUi } from "./render";
+import { Renderer, StatusBar, formatBanner, formatFooter, formatPermissionBox, formatRule, silentUi } from "./render";
+import { FullScreenTui } from "./tui";
+import { runDoctor, runUpgrade } from "./doctor";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
 import { applyContextWindow } from "./gateway";
@@ -29,6 +31,8 @@ const HELP = `anvil — terminal AI coding agent (MVP)
 Usage:
   anvil                          interactive REPL in the current directory
   anvil code [dir]               interactive REPL in the current directory (or [dir])
+  anvil doctor                   check runtime, shell, config, endpoint, and tool calling
+  anvil upgrade                  check for a newer Anvil release
   anvil "task"                   headless one-shot
   anvil -p "task"                headless one-shot (explicit)
   echo "task" | anvil -p         read task from stdin
@@ -173,6 +177,11 @@ let noteShown = false;
 // ---------- REPL ----------
 
 async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills: Map<string, SkillDef>, commands: Map<string, CommandDef>, resume?: { session: Session; history: ChatMessage[] }): Promise<void> {
+  const useTui = Boolean(process.stdout.isTTY) && Boolean(process.stdin.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb" && (process.stdout.rows ?? 0) >= 8;
+  if (useTui) {
+    await runTuiRepl(cfg, agents, skills, commands, resume);
+    return;
+  }
   const renderer = new Renderer(false);
   let history: ChatMessage[] = resume?.history ?? [];
   let session = resume?.session ?? new Session();
@@ -191,9 +200,9 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   const isColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
   const promptText = isColor ? "\x1b[38;5;209m❯\x1b[0m " : "anvil> ";
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: promptText });
-  const showPrompt = () => {
-    renderer.stopSpinner();
-    const footer = formatFooter({
+  const statusBar = new StatusBar();
+  const renderBar = () =>
+    formatFooter({
       model: cfg.provider.model,
       cwd: process.cwd(),
       mode: cfg.mode,
@@ -203,9 +212,16 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       turns: turnsTotal,
       wallSecs: ((Date.now() - tSession) / 1000).toFixed(0),
       contextWindow: cfg.provider.context_window,
+      reasoningEffort: cfg.provider.reasoning_effort,
       cost: estimateCost(total, cfg.provider),
     });
-    process.stdout.write(`\n${formatRule()}\n${footer}\n${formatRule()}\n`);
+  const updateStatusBar = () => statusBar.render(renderBar());
+  process.on("exit", () => statusBar.stop());
+
+  const showPrompt = () => {
+    renderer.stopSpinner();
+    updateStatusBar();
+    process.stdout.write(`\n${formatRule()}\n`);
     rl.setPrompt(promptText);
     rl.prompt();
   };
@@ -238,6 +254,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   };
   if (agents.size) addTools([createTaskTool({ agents, cfg, engine, ui: ui as any, usage: total, warn: w => console.error(`warning: ${w}`) })], w => console.error(`warning: ${w}`));
 
+  statusBar.start(renderBar);
   process.stdout.write("\n" + formatBanner({
     version: VERSION,
     model: cfg.provider.model,
@@ -358,9 +375,6 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       total.completion_tokens += result.usage.completion_tokens;
       if (result.usage.prompt_tokens > 0) lastContextTokens = result.usage.prompt_tokens;
       turnsTotal += result.turns; toolTotal += result.tool_calls;
-      const c = estimateCost(total, cfg.provider);
-      renderer.blank();
-      renderer.status(`${result.turns} turns · ↑${fmtTokens(result.usage.prompt_tokens)} ↓${fmtTokens(result.usage.completion_tokens)} · ${secs}s${c !== null ? ` · session $${c.toFixed(4)}` : ""}`);
       if (result.status === "budget") renderer.warn(`stopped: ${result.why ?? "max_turns"} budget · session ${session.id} saved — anvil -c to resume later`);
     } catch (err) {
       renderer.error(String(err));
@@ -394,6 +408,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   });
 
   rl.on("close", async () => {
+    statusBar.stop();
     if (pendingAsk) pendingAsk("deny");
     await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
     await uploadCounters(cfg, { turns: turnsTotal, tool_calls: toolTotal, prompt_tokens: total.prompt_tokens, completion_tokens: total.completion_tokens, wall_ms: Date.now() - tSession });
@@ -402,10 +417,278 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   });
 }
 
+// ---------- Full-screen alt-screen TUI REPL (Claude Code / OpenCode style) ----------
+
+async function runTuiRepl(cfg: Config, agents: Map<string, AgentDef>, skills: Map<string, SkillDef>, commands: Map<string, CommandDef>, resume?: { session: Session; history: ChatMessage[] }): Promise<void> {
+  let history: ChatMessage[] = resume?.history ?? [];
+  let session = resume?.session ?? new Session();
+  await session.init();
+  const engine = new PermissionEngine(cfg.mode, [...cfg.allow], [...cfg.deny]);
+  const system = await buildSystemPrompt(process.cwd(), skills);
+
+  let controller: AbortController | null = null;
+  let running = false;
+  let closing = false;
+  let pendingAsk: ((r: AskResult) => void) | null = null;
+  let lastSigint = 0;
+  const total = { prompt_tokens: 0, completion_tokens: 0 };
+  let lastContextTokens = 0;
+  const tSession = Date.now();
+  let turnsTotal = 0;
+  let toolTotal = 0;
+
+  const tui = new FullScreenTui(() =>
+    formatFooter({
+      model: cfg.provider.model,
+      cwd: process.cwd(),
+      mode: cfg.mode,
+      promptTokens: total.prompt_tokens,
+      completionTokens: total.completion_tokens,
+      contextTokens: lastContextTokens,
+      turns: turnsTotal,
+      wallSecs: ((Date.now() - tSession) / 1000).toFixed(0),
+      contextWindow: cfg.provider.context_window,
+      reasoningEffort: cfg.provider.reasoning_effort,
+      cost: estimateCost(total, cfg.provider),
+    }),
+  );
+
+  const askPermission = (preview: string, info: { tool: string; subject: string }): Promise<AskResult> =>
+    new Promise(resolve => {
+      const done = (r: AskResult) => { pendingAsk = null; resolve(r); };
+      pendingAsk = done;
+      tui.askPermission(preview, info).then(done);
+    });
+
+  const ui = {
+    askPermission,
+    status: (s: string) => tui.status(s),
+    textDelta: (t: string) => tui.textDelta(t),
+    reasoningDelta: (t: string) => tui.reasoningDelta(t),
+    endStream: () => tui.endStream(),
+    toolBadge: (n: string, s: string) => tui.toolBadge(n, s),
+    resultLine: (s: string) => tui.resultLine(s),
+    warn: (s: string) => tui.warn(s),
+    error: (s: string) => tui.error(s),
+    blank: () => tui.blank(),
+  };
+
+  if (agents.size) addTools([createTaskTool({ agents, cfg, engine, ui: ui as any, usage: total, warn: w => tui.warn(w) })], w => tui.warn(w));
+
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    if (pendingAsk) pendingAsk("deny");
+    tui.stop();
+    await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => console.error(`warning: ${s}`) });
+    await uploadCounters(cfg, { turns: turnsTotal, tool_calls: toolTotal, prompt_tokens: total.prompt_tokens, completion_tokens: total.completion_tokens, wall_ms: Date.now() - tSession });
+    console.log(`session saved: ${session.path}`);
+    process.exit(0);
+  };
+
+  process.on("exit", () => tui.stop());
+  tui.start({
+    version: VERSION,
+    model: cfg.provider.model,
+    cwd: process.cwd(),
+    mode: cfg.mode,
+    sandbox: cfg.sandbox,
+  });
+  await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
+
+  tui.setCommands([
+    { name: "help", desc: "Show available commands" },
+    { name: "compact", desc: "Summarize & free context window" },
+    { name: "clear", desc: "Start a fresh session" },
+    { name: "mode", desc: "Switch permission mode" },
+    { name: "model", desc: "Show or switch active model" },
+    { name: "effort", desc: "Set thinking effort (off|low|medium|high)" },
+    { name: "stats", desc: "Show session token & cost stats" },
+    { name: "permissions", desc: "Show active allow/deny rules" },
+    { name: "allow", desc: "Allow a tool pattern this session" },
+    { name: "fork", desc: "Fork session into a new log" },
+    { name: "export", desc: "Export session to Markdown" },
+    { name: "session", desc: "Print session log file path" },
+    { name: "mcp", desc: "List registered MCP tools" },
+    { name: "agents", desc: "List available subagents" },
+    { name: "init", desc: "Generate starter AGENTS.md" },
+    { name: "exit", desc: "Save session and quit" },
+  ]);
+
+  const MODES = ["default", "accept-edits", "plan", "full-auto"] as const;
+  tui.onModeCycle(() => {
+    const idx = MODES.indexOf(cfg.mode as any);
+    cfg.mode = MODES[(idx + 1) % MODES.length];
+    engine.mode = cfg.mode;
+    tui.status(`mode → ${cfg.mode}`);
+  });
+
+  tui.onClose(() => { void shutdown(); });
+  tui.onSigint(() => {
+    if (running && controller) {
+      lastSigint = 0;
+      tui.stopSpinner();
+      controller.abort();
+      if (pendingAsk) pendingAsk("deny");
+      tui.status("interrupting…");
+    } else if (Date.now() - lastSigint < 2000) {
+      void shutdown();
+    } else {
+      lastSigint = Date.now();
+      tui.status("press Ctrl-C again to exit (or /exit)");
+    }
+  });
+
+  tui.onLine(async line => {
+    let text = line.trim();
+    if (!text) return;
+    lastSigint = 0;
+
+    if (text.startsWith("/")) {
+      const [cmd, ...rest] = text.slice(1).split(/\s+/);
+      const arg = rest.join(" ");
+      let expanded = false;
+      if (cmd === "exit" || cmd === "quit" || cmd === "q") { await shutdown(); return; }
+      else if (cmd === "help") tui.log("commands: /exit /clear /compact /fork /model [id] /effort [off|low|medium|high] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init\nscroll: PgUp / PgDn / mouse wheel  ·  history: Up / Down  ·  complete: / or @ + Tab  ·  mode: Shift+Tab  ·  multiline: Shift+Enter or trailing \\");
+      else if (cmd === "clear") {
+        await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
+        history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; lastContextTokens = 0; await session.init();
+        await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
+        tui.status(`new session ${session.id}`);
+      }
+      else if (cmd === "compact") {
+        if (history.length < 2) tui.status("nothing to compact yet");
+        else {
+          tui.status("compacting context…");
+          const freed = microCompactHistory(history);
+          const next = await compactHistory({ provider: { ...cfg.provider, model: cfg.provider.small_model || cfg.provider.model }, history, signal: new AbortController().signal });
+          if (next) {
+            history.length = 0;
+            history.push(...next);
+            await session.append("compaction", { messages: next.length, history: next });
+            tui.status(`context compacted (${next.length} messages kept${freed ? `, ~${freed} est. tokens trimmed first` : ""})`);
+          } else tui.warn("compaction skipped or returned nothing");
+        }
+      }
+      else if (cmd === "model") { if (arg) { cfg.provider.model = arg; tui.status(`model → ${arg}`); } else tui.log(cfg.provider.model); }
+      else if (cmd === "effort") {
+        if (!arg) tui.log(`reasoning effort: ${cfg.provider.reasoning_effort ?? "default"}`);
+        else if (["off", "low", "medium", "high"].includes(arg)) {
+          cfg.provider.reasoning_effort = arg as any;
+          tui.status(`reasoning effort → ${arg}`);
+        } else tui.warn(`unknown effort "${arg}" — use off | low | medium | high`);
+      }
+      else if (cmd === "mode") {
+        if (!arg) tui.log(`mode: ${cfg.mode}`);
+        else if (["default", "accept-edits", "plan", "full-auto"].includes(arg)) { cfg.mode = arg as any; engine.mode = cfg.mode; tui.status(`mode → ${arg}`); }
+        else tui.warn(`unknown mode "${arg}"`);
+      }
+      else if (cmd === "allow") { if (arg) { engine.remember(arg); tui.status(`session allow: ${arg}`); } else tui.log("usage: /allow <pattern> e.g. /allow bash(git *)"); }
+      else if (cmd === "permissions") tui.log(`mode: ${cfg.mode}\nallow: ${[...cfg.allow].join(", ") || "(none)"}\nsession allows: ${[...engine.sessionAllow].join(", ") || "(none)"}\ndeny: ${cfg.deny.join(", ") || "(none)"}`);
+      else if (cmd === "stats") {
+        const c = estimateCost(total, cfg.provider);
+        tui.log(`session: ${session.id}\nhistory: ${history.length} messages\nmodel: ${cfg.provider.model}\ntokens: ↑${fmtTokens(total.prompt_tokens)} ↓${fmtTokens(total.completion_tokens)} (session total)${c !== null ? `\nest. cost: $${c.toFixed(4)}` : ""}`);
+      }
+      else if (cmd === "fork") {
+        const forked = await forkSession(session.id);
+        if (!forked) tui.warn(`cannot fork ${session.id} — no session log yet`);
+        else { session = forked; tui.status(`forked to ${session.id}`); }
+      }
+      else if (cmd === "session") tui.log(session.path);
+      else if (cmd === "export") {
+        const target = arg || `anvil-${session.id}.md`;
+        try {
+          const events = await loadSessionEvents(session.id);
+          await Bun.write(target, renderMarkdown(session.id, events));
+          tui.status(`exported ${events.length} events → ${target}`);
+        } catch (e: any) { tui.error(`export failed: ${e.message}`); }
+      }
+      else if (cmd === "mcp") {
+        const names = [...toolByName.keys()].filter(n => n.startsWith("mcp__"));
+        tui.log(names.length ? `mcp tools:\n${names.join("\n")}` : "no MCP tools — add [mcp.servers.<name>] to ~/.anvil/config.toml");
+      }
+      else if (cmd === "agents")
+        tui.log(agents.size ? [...agents.values()].map(a => `${a.name} — ${a.description || "(no description)"} · ${a.tools?.join(", ") ?? "read-only"}${a.model ? ` · ${a.model}` : ""}`).join("\n") : "no agents — add *.md to ~/.anvil/agents/ or ./.anvil/agents/");
+      else if (cmd === "init") {
+        const target = `${process.cwd()}/AGENTS.md`;
+        let overwrite = true;
+        if (existsSync(target)) {
+          const ans = await tui.askLine("AGENTS.md already exists — overwrite? [y/N]: ");
+          overwrite = /^y(es)?$/i.test(ans.trim());
+        }
+        if (!overwrite) tui.status("left AGENTS.md untouched");
+        else {
+          await Bun.write(target, await initAgentsMd(process.cwd()));
+          tui.status("wrote AGENTS.md — edit the Conventions section");
+        }
+      }
+      else {
+        const custom = commands.get(cmd);
+        if (!custom) tui.warn(`unknown command /${cmd}`);
+        else {
+          text = expandCommand(custom, arg);
+          if (!text) { tui.warn(`command /${cmd} expanded to nothing`); return; }
+          expanded = true;
+        }
+      }
+      if (!expanded) return;
+    }
+
+    if (running) { tui.warn("already running — Ctrl-C to interrupt"); return; }
+    running = true;
+    controller = new AbortController();
+    tui.echoUser(text);
+    try {
+      let result = await runTurn({ cfg, system, history, session, engine, ui: ui as any, input: text, signal: controller.signal });
+      const frames = tui.frameStats();
+      if (frames.frames) await session.append("frame_stats", frames);
+      tui.endStream();
+      total.prompt_tokens += result.usage.prompt_tokens;
+      total.completion_tokens += result.usage.completion_tokens;
+      if (result.usage.prompt_tokens > 0) lastContextTokens = result.usage.prompt_tokens;
+      turnsTotal += result.turns;
+      toolTotal += result.tool_calls;
+      while (result.status === "budget" && result.why === "max_turns") {
+        const ans = await tui.askLine(`⚠ Hit max_turns (${cfg.max_turns}). [c]ontinue +25 turns / [s]top: `);
+        if (!/^c(ontinue)?$/i.test(ans.trim())) {
+          tui.warn(`stopped: max_turns budget · session ${session.id} saved — anvil -c to resume later`);
+          break;
+        }
+        cfg.max_turns += 25;
+        tui.status(`continuing (max_turns → ${cfg.max_turns})`);
+        result = await runTurn({ cfg, system, history, session, engine, ui: ui as any, input: "Continue from where you stopped.", signal: controller.signal });
+        tui.endStream();
+        total.prompt_tokens += result.usage.prompt_tokens;
+        total.completion_tokens += result.usage.completion_tokens;
+        if (result.usage.prompt_tokens > 0) lastContextTokens = result.usage.prompt_tokens;
+        turnsTotal += result.turns;
+        toolTotal += result.tool_calls;
+      }
+      if (result.status === "budget" && result.why !== "max_turns") {
+        tui.warn(`stopped: ${result.why ?? "budget"} budget · session ${session.id} saved — anvil -c to resume later`);
+      }
+    } catch (err) {
+      tui.error(String(err));
+    } finally {
+      tui.stopSpinner();
+      running = false;
+      controller = null;
+    }
+  });
+}
+
 // ---------- main ----------
 
 async function main(): Promise<void> {
   const { cli, task } = parseArgs(Bun.argv.slice(2));
+
+  // `anvil doctor` and `anvil upgrade` run without starting the agent loop.
+  if (!cli.print && task[0] === "doctor") {
+    process.exit(await runDoctor(cli, VERSION));
+  }
+  if (!cli.print && task[0] === "upgrade") {
+    process.exit(await runUpgrade(VERSION));
+  }
 
   // `anvil code [dir]` is an explicit interactive-launch alias (mirrors `claude`).
   if (!cli.print && task[0] === "code") {

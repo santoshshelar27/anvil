@@ -1,6 +1,6 @@
 import { sseLines } from "./gateway";
 import { ToolError } from "./tools";
-import { subprocessEnv } from "./util";
+import { killProcessTree, subprocessEnv } from "./util";
 import type { McpServerConfig, ToolSpec } from "./types";
 
 // MCP client v1 (plan §320/§268): stdio transport, tools only, hand-rolled
@@ -15,9 +15,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: R
 const procs: ReturnType<typeof Bun.spawn>[] = [];
 
 function killTree(proc: ReturnType<typeof Bun.spawn>): void {
-  // detached:true makes the child a process-group leader; npx-style wrappers
-  // spawn grandchildren that must die with it (same pattern as hooks.ts).
-  try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill(); } catch {} }
+  killProcessTree(proc);
 }
 
 export function killMcpServers(): void {

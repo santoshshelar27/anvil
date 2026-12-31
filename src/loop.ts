@@ -31,7 +31,7 @@ function subjectFor(name: string, args: any): string {
     const paths = [...String(args.patch ?? "").matchAll(/^\*\*\* (?:Add|Update|Delete) File: ([^\r\n]+)/gm)].map(m => m[1].trim());
     return paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` (+${paths.length - 3} more)` : "");
   }
-  if (name === "write" || name === "edit" || name === "read") return String(args.path ?? "");
+  if (name === "write" || name === "edit" || name === "read" || name === "ls") return String(args.path ?? "");
   if (name === "glob" || name === "grep") return String(args.pattern ?? "");
   if (name === "task") return String(args.agent ?? ""); // so /allow task(code-reviewer) works
   return "";
@@ -44,9 +44,9 @@ function previewFor(name: string, args: any): string {
     return `write ${args.path} (${lines.length} lines)\n${lines.slice(0, 12).join("\n")}${lines.length > 12 ? "\n..." : ""}`;
   }
   if (name === "edit") {
-    const oldLines = String(args.old_string ?? "").split("\n").slice(0, 6).join("\n");
-    const newLines = String(args.new_string ?? "").split("\n").slice(0, 6).join("\n");
-    return `edit ${args.path}\n- ${oldLines}\n+ ${newLines}${args.replace_all ? " (all matches)" : ""}`;
+    const oldLines = String(args.old_string ?? "").split("\n").slice(0, 6).map(l => `- ${l}`).join("\n");
+    const newLines = String(args.new_string ?? "").split("\n").slice(0, 6).map(l => `+ ${l}`).join("\n");
+    return `edit ${args.path}${args.replace_all ? " (all matches)" : ""}\n${oldLines}\n${newLines}`;
   }
   if (name === "apply_patch") {
     const dirs = String(args.patch ?? "").split("\n").filter(l => l.startsWith("***"));

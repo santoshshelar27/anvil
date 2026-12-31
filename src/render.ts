@@ -92,9 +92,16 @@ export function formatPermissionBox(tool: string, subject: string, preview: stri
   const bot = gray(`╰${"─".repeat(inner + 2)}╯`);
   const bar = gray("│");
   const pad = (s: string) => s + " ".repeat(Math.max(0, inner - visibleLen(s)));
+  const stylePreview = (l: string): string => {
+    if (!COLOR) return l;
+    if (l.startsWith("+") || l.startsWith("*** Add")) return green(l);
+    if (l.startsWith("-") || l.startsWith("*** Delete")) return red(l);
+    if (l.startsWith("@@") || l.startsWith("*** Update")) return cyan(l);
+    return dim(l);
+  };
   const body = [
     `${bar} ${pad(header)} ${bar}`,
-    ...(previewLines.length ? [mid, ...previewLines.map(l => `${bar} ${pad(dim(l))} ${bar}`)] : []),
+    ...(previewLines.length ? [mid, ...previewLines.map(l => `${bar} ${pad(stylePreview(l))} ${bar}`)] : []),
     mid,
     `${bar} ${pad(footer)} ${bar}`,
   ];
@@ -111,21 +118,24 @@ export function formatFooter(info: {
   turns: number;
   wallSecs: string;
   contextWindow?: number;
+  reasoningEffort?: string;
   cost?: number | null;
 }): string {
-  const folder = info.cwd.split(/[\\/]/).filter(Boolean).pop() || info.cwd;
   const parts = [
-    info.model,
-    folder,
     info.mode === "full-auto" ? yellow(info.mode) : info.mode === "default" ? green(info.mode) : cyan(info.mode),
-    `↑${fmtCompact(info.promptTokens)} ↓${fmtCompact(info.completionTokens)}`,
-    `${info.turns} turns`,
-    `${info.wallSecs}s`,
   ];
+  if (info.reasoningEffort) parts.push(`effort:${info.reasoningEffort}`);
+  parts.push(`↑${fmtCompact(info.promptTokens)} ↓${fmtCompact(info.completionTokens)}`);
+  parts.push(`${info.turns}t`);
+  parts.push(`${info.wallSecs}s`);
   const ctxTok = info.contextTokens ?? 0;
-  if (info.contextWindow && info.contextWindow > 0 && ctxTok > 0) {
+  if (info.contextWindow && info.contextWindow > 0) {
     const pct = Math.min(100, Math.round((ctxTok / info.contextWindow) * 100));
-    parts.push(pct >= 75 ? yellow(`ctx ${pct}%`) : `ctx ${pct}%`);
+    const width = 8;
+    const filled = Math.min(width, Math.round((pct / 100) * width));
+    const bar = "█".repeat(filled) + "░".repeat(width - filled);
+    const label = `ctx [${bar}] ${pct}%`;
+    parts.push(pct >= 80 ? red(label) : pct >= 55 ? yellow(label) : green(label));
   }
   if (info.cost !== undefined && info.cost !== null) parts.push(`$${info.cost.toFixed(4)}`);
   return `  ${dim(parts.join("  ·  "))}`;
@@ -136,6 +146,42 @@ function fmtCompact(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
   return String(n);
+}
+
+// Updates the terminal window title bar via OSC 0 — permanently pinned by the OS at the top
+// of macOS Terminal, iTerm2, VS Code, WSL2, and Windows Terminal. Never jumps into the middle
+// of the screen, never vanishes during streaming, never duplicates in scrollback, and never
+// disturbs readline or native copy-paste.
+export class StatusBar {
+  private active = false;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private getText: (() => string) | null = null;
+
+  start(getText: () => string): void {
+    if (!COLOR || !process.stdout.isTTY) return;
+    this.active = true;
+    this.getText = getText;
+    this.render(getText());
+    this.timer = setInterval(() => {
+      if (this.active && this.getText) this.render(this.getText());
+    }, 1000);
+  }
+
+  render(text: string): void {
+    if (!this.active) return;
+    const plain = text.replace(ANSI_RE, "").trim();
+    process.stdout.write(`\x1b]0;Anvil  ·  ${plain}\x07`);
+  }
+
+  stop(): void {
+    if (!this.active) return;
+    this.active = false;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    process.stdout.write(`\x1b]0;\x07`);
+  }
 }
 
 // Lightweight line-level Markdown styling for streamed assistant text.

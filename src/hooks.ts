@@ -1,5 +1,5 @@
 import type { HookConfig } from "./types";
-import { resolveShell, shellArgs, subprocessEnv } from "./util";
+import { killProcessTree, resolveShell, shellArgs, subprocessEnv } from "./util";
 
 export const HOOK_EVENTS = new Set(["preToolUse", "postToolUse", "onCompact", "sessionStart", "sessionEnd"]);
 const HOOK_TIMEOUT_MS = 10_000; // short timeout per the plan; per-hook `timeout` overrides
@@ -89,15 +89,7 @@ async function runOne(
   const timeout = Number(h.timeout) > 0 ? Number(h.timeout) : HOOK_TIMEOUT_MS;
   let timedOut = false;
   let aborted = false;
-  // shortcut: kill(-pid) covers the group; a grandchild that setsid()s out of it still
-  // escapes — fine for v1, revisit if it ever bites.
-  const killTree = () => {
-    try {
-      process.kill(-proc.pid, "SIGKILL");
-    } catch {
-      try { proc.kill(); } catch { /* already gone */ }
-    }
-  };
+  const killTree = () => killProcessTree(proc);
   const timer = setTimeout(() => {
     timedOut = true;
     killTree();

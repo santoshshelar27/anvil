@@ -25,7 +25,7 @@ describe("loadConfig", () => {
     const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
 const { config, warnings } = await loadConfig({});
 console.log(JSON.stringify({ hooks: config.hooks, warned: warnings.some(w => w.includes("nope")) }));`;
-    const proc = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, HOME: fakeHome }, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome }, stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
     expect(out.hooks).toEqual([{ event: "preToolUse", matcher: "bash", command: "audit.sh" }]);
@@ -66,7 +66,7 @@ console.log(JSON.stringify({ sandbox: config.sandbox, warned: warnings.some(w =>
     const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
 const { config, warnings } = await loadConfig({});
 console.log(JSON.stringify({ mcp: config.mcpServers, warned: warnings.some(w => w.includes("mcp.servers.bad")) }));`;
-    const proc = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, HOME: fakeHome }, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome }, stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
     expect(out.mcp.docs).toEqual({ command: "npx", args: ["-y", "server-docs"], env: { FOO: "bar" }, enabled: true });
@@ -85,7 +85,7 @@ console.log(JSON.stringify({ mcp: config.mcpServers, warned: warnings.some(w => 
     const script = `import { loadConfig } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/config.ts"))};
 const { config, warnings } = await loadConfig({});
 console.log(JSON.stringify({ mcp: config.mcpServers, warned: warnings.some(w => w.includes("mcp.servers")) }));`;
-    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: proj, env: { ...process.env, HOME: fakeHome }, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, "-e", script], { cwd: proj, env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome }, stdout: "pipe", stderr: "pipe" });
     const out = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
     expect(out.mcp).toEqual({});
