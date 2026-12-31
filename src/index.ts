@@ -102,6 +102,12 @@ async function buildSystemPrompt(cwd: string, skills: Map<string, SkillDef>): Pr
       }
     } catch { /* not present */ }
   }
+  try {
+    const tasksText = await Bun.file(`${cwd}/TASKS.md`).text();
+    if (tasksText.trim()) {
+      extra += `\n\n# Active task tracker (TASKS.md)\nUpdate checkbox statuses in TASKS.md as you work: [ ] pending, [~] in progress, [x] done (only after tests pass). When asked to continue/resume, pick up from the first [~] or [ ] task.\n${tasksText.length > 16_000 ? tasksText.slice(0, 16_000) + "\n[... truncated]" : tasksText}`;
+    }
+  } catch { /* not present */ }
   // Skills: name + description only — the body loads when the model triggers the skill tool.
   let skillsSection = "";
   if (skills.size)
@@ -496,8 +502,20 @@ async function runTuiRepl(cfg: Config, agents: Map<string, AgentDef>, skills: Ma
   });
   await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
 
+  try {
+    const tasksText = await Bun.file(`${process.cwd()}/TASKS.md`).text();
+    const done = (tasksText.match(/^\s*-\s*\[[xX]\]/gm) ?? []).length;
+    const totalTasks = (tasksText.match(/^\s*-\s*\[[ xX~]\]/gm) ?? []).length;
+    if (totalTasks > 0 && done < totalTasks) {
+      tui.status(`found TASKS.md (${done}/${totalTasks} done) — type /resume to pick up where you left off`);
+    }
+  } catch { /* no TASKS.md in cwd */ }
+
   tui.setCommands([
     { name: "help", desc: "Show available commands" },
+    { name: "plan", desc: "Generate a phase-wise plan for approval" },
+    { name: "task", desc: "Generate TASKS.md with test cases from plan" },
+    { name: "resume", desc: "Continue next pending task from TASKS.md" },
     { name: "compact", desc: "Summarize & free context window" },
     { name: "clear", desc: "Start a fresh session" },
     { name: "mode", desc: "Switch permission mode" },
@@ -549,11 +567,78 @@ async function runTuiRepl(cfg: Config, agents: Map<string, AgentDef>, skills: Ma
       const arg = rest.join(" ");
       let expanded = false;
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { await shutdown(); return; }
-      else if (cmd === "help") tui.log("commands: /exit /clear /compact /fork /model [id] /effort [off|low|medium|high] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init\nscroll: PgUp / PgDn / mouse wheel  ·  history: Up / Down  ·  complete: / or @ + Tab  ·  mode: Shift+Tab  ·  multiline: Shift+Enter or trailing \\");
+      else if (cmd === "help") tui.log("commands: /exit /plan <goal> /task [notes] /clear /compact /fork /model [id] /effort [off|low|medium|high] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init\nscroll: PgUp / PgDn / mouse wheel  ·  history: Up / Down  ·  complete: / or @ + Tab  ·  mode: Shift+Tab  ·  multiline: Shift+Enter or trailing \\");
+      else if (cmd === "plan") {
+        if (!arg) { tui.log("usage: /plan <goal or project description>"); return; }
+        cfg.mode = "plan";
+        engine.mode = "plan";
+        tui.status("mode → plan (read-only until you approve)");
+        text = [
+          `Create a complete, phase-wise implementation plan for the following goal:`,
+          arg,
+          "",
+          "Rules:",
+          "- First inspect the relevant existing files/folders (read-only; do NOT modify any source files).",
+          "- Structure the plan with:",
+          "  1. Overview & target architecture",
+          "  2. Phases (Phase 1, Phase 2, ...) in build order, each with exact files, dependencies, and deliverables",
+          "  3. Additional features and migration notes (if porting an existing project)",
+          "  4. Risks & open questions",
+          "  5. Verification strategy",
+          "- Wait for my approval before writing code. End by telling me I can run /task once approved.",
+        ].join("\n");
+        expanded = true;
+      }
+      else if (cmd === "task") {
+        const extra = arg ? `\nAdditional instructions: ${arg}` : "";
+        if (cfg.mode === "plan") {
+          cfg.mode = "accept-edits";
+          engine.mode = "accept-edits";
+          tui.status("mode → accept-edits (plan approved)");
+        }
+        text = [
+          "Based on the approved phase-wise plan above (or PLAN.md if present), generate a detailed task breakdown and write it to `TASKS.md` (and update the todo list).",
+          extra,
+          "Format every task as a Markdown checkbox so progress persists across restarts:",
+          "- [ ] **T1 — Title** (Phase 1)",
+          "  - Goal and exact files to create/modify",
+          "  - Dependencies",
+          "  - Test cases (happy path, edge cases, and failure/error cases)",
+          "  - Done criteria",
+          "Status convention: `[ ]` pending, `[~]` in progress, `[x]` done (mark `[x]` ONLY after its tests pass).",
+          "Do NOT start implementing the application code yet — only create `TASKS.md` and ask me to confirm before starting development.",
+        ].filter(Boolean).join("\n");
+        expanded = true;
+      }
+      else if (cmd === "resume") {
+        if (!existsSync(`${process.cwd()}/TASKS.md`)) {
+          tui.warn("no TASKS.md found in this folder — run /plan then /task first");
+          return;
+        }
+        text = [
+          "Read `TASKS.md` and resume from the first `[~]` (in progress) or `[ ]` (pending) task.",
+          arg ? `Extra instructions: ${arg}` : "",
+          "Rules:",
+          "- Mark the active task `[~]` in `TASKS.md` before editing code.",
+          "- Implement the task and run its listed test cases.",
+          "- Once tests pass, immediately update that task to `[x]` in `TASKS.md` before moving to the next task.",
+          "- Keep `TASKS.md` updated after every single task so progress is never lost if stopped.",
+        ].filter(Boolean).join("\n");
+        expanded = true;
+      }
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; lastContextTokens = 0; await session.init();
         await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
+
+  try {
+    const tasksText = await Bun.file(`${process.cwd()}/TASKS.md`).text();
+    const done = (tasksText.match(/^\s*-\s*\[[xX]\]/gm) ?? []).length;
+    const totalTasks = (tasksText.match(/^\s*-\s*\[[ xX~]\]/gm) ?? []).length;
+    if (totalTasks > 0 && done < totalTasks) {
+      tui.status(`found TASKS.md (${done}/${totalTasks} done) — type /resume to pick up where you left off`);
+    }
+  } catch { /* no TASKS.md in cwd */ }
         tui.status(`new session ${session.id}`);
       }
       else if (cmd === "compact") {
