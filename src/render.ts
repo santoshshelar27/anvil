@@ -6,6 +6,35 @@ const bold = wrap("1");
 const red = wrap("31");
 const yellow = wrap("33");
 const cyan = wrap("36");
+const gray = wrap("90");
+
+export function formatBanner(info: { version: string; model: string; cwd: string; mode: string; sandbox: string }): string {
+  const title = `${bold(cyan("Anvil"))} ${dim(`v${info.version}`)}`;
+  const lines = [
+    title,
+    `${dim("model:")} ${info.model}  ${dim("·")}  ${dim("mode:")} ${info.mode}${info.sandbox !== "off" ? `  ${dim("·")}  ${dim("sandbox:")} ${info.sandbox}` : ""}`,
+    `${dim("cwd:  ")} ${info.cwd}`,
+    dim("Type a task to start, or /help for commands. Ctrl-C interrupts; /exit quits."),
+  ];
+  const plainWidth = Math.min(
+    Math.max(
+      `Anvil v${info.version}`.length,
+      `model: ${info.model}  ·  mode: ${info.mode}${info.sandbox !== "off" ? `  ·  sandbox: ${info.sandbox}` : ""}`.length,
+      `cwd:   ${info.cwd}`.length,
+      "Type a task to start, or /help for commands. Ctrl-C interrupts; /exit quits.".length,
+    ),
+    96,
+  );
+  const top = gray(`╭${"─".repeat(plainWidth + 2)}╮`);
+  const bot = gray(`╰${"─".repeat(plainWidth + 2)}╯`);
+  const bar = gray("│");
+  const body = lines.map(l => {
+    const visible = l.replace(/\x1b\[[0-9;]*m/g, "");
+    const pad = Math.max(0, plainWidth - visible.length);
+    return `${bar} ${l}${" ".repeat(pad)} ${bar}`;
+  });
+  return [top, ...body, bot, ""].join("\n");
+}
 
 export const FRAME_MS = 16; // §9.6 KPI: UI frame <16ms
 
@@ -26,6 +55,7 @@ export interface Ui {
 
 export class Renderer implements Ui {
   private mode: "text" | "reasoning" | null = null;
+  private atLineStart = true;
   private stats: FrameStats = { frames: 0, slow: 0, maxMs: 0 };
 
   constructor(private quiet = false) {
@@ -50,7 +80,14 @@ export class Renderer implements Ui {
   }
 
   private out(s: string): void {
-    if (!this.quiet) process.stdout.write(s);
+    if (!this.quiet && s) {
+      process.stdout.write(s);
+      this.atLineStart = s.endsWith("\n");
+    }
+  }
+
+  private ensureLineStart(): void {
+    if (!this.atLineStart) this.out("\n");
   }
 
   private setMode(m: "text" | "reasoning"): void {
@@ -79,25 +116,30 @@ export class Renderer implements Ui {
 
   toolBadge(name: string, summary: string): void {
     this.endStream();
-    this.out(`\n${cyan("⚙")} ${bold(name)} ${dim(summary)}`);
+    this.ensureLineStart();
+    this.out(`${cyan("●")} ${bold(name)} ${dim(summary)}\n`);
   }
 
   resultLine(s: string): void {
-    this.out(dim(`  ↳ ${s}`));
+    this.ensureLineStart();
+    this.out(dim(`  └ ${s}\n`));
   }
 
   status(s: string): void {
     this.endStream();
-    this.out(dim(`· ${s}`));
+    this.ensureLineStart();
+    this.out(dim(`· ${s}\n`));
   }
 
   warn(s: string): void {
     this.endStream();
+    this.ensureLineStart();
     this.out(`${yellow("⚠")} ${s}\n`);
   }
 
   error(s: string): void {
     this.endStream();
+    this.ensureLineStart();
     this.out(`${red("✗")} ${s}\n`);
   }
 

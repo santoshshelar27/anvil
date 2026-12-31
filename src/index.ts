@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
 import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
-import { Renderer, silentUi } from "./render";
+import { Renderer, formatBanner, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
 import { applyContextWindow } from "./gateway";
@@ -187,7 +187,10 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   const total = { prompt_tokens: 0, completion_tokens: 0 }; // cumulative for this REPL session
   const tSession = Date.now(); let turnsTotal = 0, toolTotal = 0; // §6.9 telemetry counters
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: "anvil> " });
+  const promptText = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb"
+    ? "\x1b[36m❯\x1b[0m "
+    : "anvil> ";
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: promptText });
 
   const askPermission = (preview: string, info: { tool: string; subject: string }): Promise<AskResult> =>
     new Promise(resolve => {
@@ -216,7 +219,14 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   };
   if (agents.size) addTools([createTaskTool({ agents, cfg, engine, ui: ui as any, usage: total, warn: w => console.error(`warning: ${w}`) })], w => console.error(`warning: ${w}`));
 
-  rl.setPrompt("anvil> ");
+  process.stdout.write(formatBanner({
+    version: VERSION,
+    model: cfg.provider.model,
+    cwd: process.cwd(),
+    mode: cfg.mode,
+    sandbox: cfg.sandbox,
+  }) + "\n");
+  rl.setPrompt(promptText);
   rl.prompt();
 
   rl.on("line", async line => {
