@@ -4,3 +4,5 @@ dist/
 .DS_Store
 .env
 .env.*
+rd-plan-remaining-work.md
+rd-plan-terminal-ai-coding-agent.md
