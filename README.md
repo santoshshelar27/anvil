@@ -58,6 +58,7 @@ model to be inspectable rather than assumed.
 - **Context compaction that survives contact with real work** — micro-compaction first (no model
   call), model-written summarization only when that is not enough.
 - **MCP client** (stdio) and **markdown-defined subagents** that run in isolated contexts.
+- **Skills** (SKILL.md-style progressive disclosure) and **custom slash commands** with `$ARGUMENTS`.
 - **Lifecycle hooks** that can inspect, deny, or rewrite a tool call.
 - **Session logs** as append-only JSONL with credential redaction, plus `/export` to Markdown.
 - **An eval harness** that grades the agent by filesystem state, never by the model's opinion of
@@ -116,10 +117,12 @@ echo "task" | anvil -p         read task from stdin
       --base-url <url>     provider base URL (env: ANVIL_BASE_URL)
       --api-key <key>      API key (env: ANVIL_API_KEY)
       --kind <openai|anthropic>
-      --mode <m>           default | plan | full-auto (env: ANVIL_MODE)
+      --mode <m>           default | accept-edits | plan | full-auto (env: ANVIL_MODE)
       --max-turns <n>      tool-turn budget (env: ANVIL_MAX_TURNS)
       --sandbox <s>        off | workspace — OS sandbox for bash (macOS only; env: ANVIL_SANDBOX)
       --output-format <t>  text | json (headless)
+      --telemetry          opt-in telemetry: local spans + coarse counter upload (env: ANVIL_TELEMETRY)
+      --telemetry-url <u>  http(s) endpoint for counter upload (env: ANVIL_TELEMETRY_URL)
   -c, --continue           resume most recent session
       --session <id>       resume a specific session
       --quiet              suppress streaming output
@@ -128,7 +131,9 @@ echo "task" | anvil -p         read task from stdin
 ## REPL commands
 
 `/help` `/exit` `/clear` `/model [id]` `/mode <m>` `/allow <pattern>` `/permissions` `/stats`
-`/session` `/export [path]` `/mcp` `/agents`.
+`/session` `/export [path]` `/mcp` `/agents`. Any `*.md` file in `~/.anvil/commands/` or
+`./.anvil/commands/` also becomes a `/name` command; `$ARGUMENTS` in its body is replaced with
+whatever you type after it.
 
 ## Tools
 
@@ -145,6 +150,7 @@ echo "task" | anvil -p         read task from stdin
 | `ls` | read | directories first, with sizes |
 | `todo` | read | in-memory task checklist; each call replaces the full list |
 | `task` | exec | delegate to a subagent — isolated context, returns only a summary. Registered only when at least one agent file exists |
+| `skill` | read | load a named skill's full instructions on demand. Registered only when at least one skill file exists |
 
 "Kind" is what the permission engine weighs: `read` tools are always allowed, `write` and `exec`
 tools go through the mode and rule checks.
@@ -215,6 +221,10 @@ Set `provider.small_model` (or `ANVIL_SMALL_MODEL`) to run internal summarizatio
 for example — on a cheaper model from the same server. Its context window should be at least as
 large as the main model's, since compaction triggers on the main window.
 
+Telemetry is off by default. With `--telemetry` plus an explicit `--telemetry-url`, only coarse
+counters (turns, tool calls, tokens, wall time) are uploaded when a session ends — never prompts,
+paths, or session contents. Enabled spans are recorded to the local session log only.
+
 ## Hooks
 
 `[[hook]]` entries in the config register shell commands on lifecycle events: `preToolUse`,
@@ -272,6 +282,19 @@ turn budget (20), runs through the same permission engine and hooks — so it ca
 approvals — and is never given the `task` tool, so subagents cannot nest. Children write no
 session log; the parent's own `tool_call`/`tool_result` events record the spawn and its summary.
 `/agents` lists what is loaded.
+
+## Skills and custom commands
+
+Skills are markdown instruction files in `~/.anvil/skills/` (global) or `./.anvil/skills/`
+(project; overrides a same-named global), as `<name>/SKILL.md` or `<name>.md`. Only the name and
+`description` go into the system prompt — the body is read from disk only when the model triggers
+the `skill` tool, so a large catalog costs no context until it is used. The `description`
+frontmatter field is required: it is the text the model uses to decide when to load a skill.
+
+Custom commands are `*.md` files in `~/.anvil/commands/` or `./.anvil/commands/`. Typing
+`/name args` replaces `$ARGUMENTS` in the file body and runs the result as an ordinary user turn —
+so every tool call inside it goes through the permission engine and hooks like any other input.
+Built-in command names cannot be shadowed.
 
 ## Sessions and export
 
@@ -335,7 +358,7 @@ resets everything.
 ## Development
 
 ```bash
-bun test          # 210 unit tests, no network
+bun test          # 234 unit tests, no network
 bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
 bun run report        # per-task trend across past eval runs

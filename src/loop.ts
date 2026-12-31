@@ -21,6 +21,7 @@ export type RunResult = {
   why?: string;
   text: string;
   turns: number;
+  tool_calls: number; // attempted tool calls, denied ones included — an honest count
   usage: { prompt_tokens: number; completion_tokens: number };
 };
 
@@ -123,28 +124,34 @@ export async function runTurn(opts: {
 
   let warnedContext = false;
   let turns = 0;
+  let toolCalls = 0;
   const startedAt = Date.now();
 
   for (;;) {
     turns++;
-    if (turns > cfg.max_turns) return { status: "budget", why: "max_turns", text: "", turns, usage };
+    if (turns > cfg.max_turns) return { status: "budget", why: "max_turns", text: "", turns, tool_calls: toolCalls, usage };
     if (cfg.max_wall_time_min && Date.now() - startedAt > cfg.max_wall_time_min * 60_000)
-      return { status: "budget", why: "max_wall_time_min", text: "", turns, usage };
+      return { status: "budget", why: "max_wall_time_min", text: "", turns, tool_calls: toolCalls, usage };
     // null when the provider has no prices, which is most of them — no budget to enforce.
     const spent = estimateCost(usage, cfg.provider);
     if (cfg.max_cost_usd && spent !== null && spent > cfg.max_cost_usd)
-      return { status: "budget", why: "max_cost_usd", text: "", turns, usage };
+      return { status: "budget", why: "max_cost_usd", text: "", turns, tool_calls: toolCalls, usage };
 
     ui.status(`turn ${turns} · ${cfg.provider.model}`);
     let result: { text: string; toolCalls: ToolCall[]; finish: string | null };
+    const tProvider = Date.now();
     try {
       result = await collectStream(streamChat(cfg.provider, system, history, tools ?? TOOLS, signal), ui, usage);
     } catch (err) {
-      if (signal.aborted) return { status: "interrupted", text: "", turns, usage };
+      if (signal.aborted) return { status: "interrupted", text: "", turns, tool_calls: toolCalls, usage };
       const msg = err instanceof GatewayError ? err.message : String(err);
       ui.error(msg);
       await session.append("error", { message: msg });
-      return { status: "error", text: "", turns, usage };
+      return { status: "error", text: "", turns, tool_calls: toolCalls, usage };
+    } finally {
+      // §6.9 span: provider latency, streaming included. Turn timing is derivable from
+      // ts-stamped session events; these two choke points are not.
+      if (cfg.telemetry) await session.append("span", { name: "provider", ms: Date.now() - tProvider });
     }
 
     if (result.finish === "length") ui.warn("model hit max output tokens mid-response");
@@ -152,7 +159,7 @@ export async function runTurn(opts: {
     history.push({ role: "assistant", content: result.text, ...(result.toolCalls.length ? { tool_calls: result.toolCalls } : {}) });
     await session.append("assistant", { text: result.text, tool_calls: result.toolCalls });
 
-    if (!result.toolCalls.length) return { status: "ok", text: result.text, turns, usage };
+    if (!result.toolCalls.length) return { status: "ok", text: result.text, turns, tool_calls: toolCalls, usage };
 
     // Read-only batches run in parallel; writes/execs run sequentially.
     const allRead = result.toolCalls.every(tc => toolByName.get(tc.name)?.kind === "read");
@@ -210,6 +217,7 @@ export async function runTurn(opts: {
 
       ui.toolBadge(tc.name, `${tool.kind}${subject ? ` ${subject.slice(0, 60)}` : ""}`);
       let content: string;
+      const tTool = Date.now();
       try {
         content = truncate(await tool.execute(args, {
           cwd, signal, readFiles, sandbox: cfg.sandbox,
@@ -223,6 +231,10 @@ export async function runTurn(opts: {
         }), TOOL_OUTPUT_CAP);
       } catch (err) {
         content = err instanceof ToolError ? `Error: ${err.message}` : `Error: ${String(err)}`;
+      } finally {
+        // §6.9 span: tool duration — in finally, because hangs and timeouts are exactly
+        // what you want to measure.
+        if (cfg.telemetry) await session.append("span", { name: `tool:${tc.name}`, ms: Date.now() - tTool });
       }
       ui.resultLine(summarizeResult(tc.name, content));
       await session.append("tool_result", { tool_call_id: tc.id, name: tc.name, content });
@@ -245,6 +257,7 @@ export async function runTurn(opts: {
     }
 
     for (const m of toolMsgs) history.push(m);
+    toolCalls += result.toolCalls.length;
 
     // Auto-compaction (P2): when the context is nearly full, replace the old
     // history with a model-written summary, keeping a clean recent tail.
@@ -279,6 +292,6 @@ export async function runTurn(opts: {
       }
     }
 
-    if (signal.aborted) return { status: "interrupted", text: "", turns, usage };
+    if (signal.aborted) return { status: "interrupted", text: "", turns, tool_calls: toolCalls, usage };
   }
 }

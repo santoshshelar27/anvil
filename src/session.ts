@@ -5,6 +5,10 @@ import type { ChatMessage, ToolCall } from "./types";
 
 export const SESSION_DIR = path.join(homedir(), ".anvil", "sessions");
 
+// In-memory events serve recent activity only; the JSONL file is the record (resume, fork,
+// /export all read the file). Bounded so a long session's heap stays flat.
+const EVENT_CAP = 500;
+
 export function newSessionId(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
@@ -20,14 +24,24 @@ export type SessionEvent = { ts: string; type: string; [key: string]: any };
 // "risk-" from matching; the lookahead lets a key end in "-" without losing the boundary.
 const SECRET = [
   /\bsk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g, // OpenAI, Anthropic (sk-ant-…)
-  /\bgh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // GitHub tokens
+  /\bgh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // GitHub classic tokens
+  /\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/g, // GitHub fine-grained PATs
   /\bAKIA[0-9A-Z]{16}(?![0-9A-Z])/g, // AWS access key ids
   /\bxox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g, // Slack tokens
+  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, // Google API keys
+  /\bhf_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // Hugging Face tokens
+  /\bnpm_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g, // npm access tokens
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, // PEM private keys
 ];
+
+// Session ids become filenames under SESSION_DIR, so reject separators and parent refs.
+export function isValidSessionId(id: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(id) && !id.includes("..");
+}
 
 // Mask secrets at every depth. append() is the only write path, so this is the one place a
 // credential has to pass through on its way to disk.
-function redact(value: any): any {
+export function redact(value: any): any {
   if (typeof value === "string") return SECRET.reduce((s, re) => s.replace(re, "[redacted]"), value);
   if (Array.isArray(value)) return value.map(redact);
   if (value && typeof value === "object") {
@@ -50,7 +64,7 @@ export class Session {
 
   async init(): Promise<void> {
     try {
-      await mkdir(SESSION_DIR, { recursive: true });
+      await mkdir(SESSION_DIR, { recursive: true, mode: 0o700 });
     } catch {
       /* append() will surface nothing; sessions are best-effort */
     }
@@ -61,8 +75,9 @@ export class Session {
   async append(type: string, payload: Record<string, any> = {}): Promise<void> {
     const ev: SessionEvent = { ts: new Date().toISOString(), type, ...redact(payload) };
     this.events.push(ev);
+    if (this.events.length > EVENT_CAP) this.events.shift();
     try {
-      await appendFile(this.path, JSON.stringify(ev) + "\n");
+      await appendFile(this.path, JSON.stringify(ev) + "\n", { mode: 0o600 });
     } catch {
       /* best-effort */
     }
@@ -70,6 +85,7 @@ export class Session {
 }
 
 export async function loadSessionEvents(id: string): Promise<SessionEvent[]> {
+  if (!isValidSessionId(id)) return [];
   try {
     const text = await Bun.file(path.join(SESSION_DIR, `${id}.jsonl`)).text();
     const events: SessionEvent[] = [];
@@ -91,6 +107,7 @@ export async function loadSessionEvents(id: string): Promise<SessionEvent[]> {
 // source. A plain file copy, so both stay independent append-only logs. Null when the
 // source has no log to copy.
 export async function forkSession(id: string): Promise<Session | null> {
+  if (!isValidSessionId(id)) return null;
   let text: string;
   try {
     text = await Bun.file(path.join(SESSION_DIR, `${id}.jsonl`)).text();
@@ -99,7 +116,7 @@ export async function forkSession(id: string): Promise<Session | null> {
   }
   const next = new Session();
   await next.init();
-  await appendFile(next.path, text);
+  await appendFile(next.path, text, { mode: 0o600 });
   return next;
 }
 

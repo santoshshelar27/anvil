@@ -223,6 +223,27 @@ describe("bash background", () => {
     expect(err).toBeInstanceOf(ToolError);
     expect(err.message).toContain("blocked");
   });
+  test("registry is bounded: finished tasks pruned oldest-first, running ones kept", async () => {
+    const running = await startBg("sleep 2"); // live task — never pruned
+    const ids: number[] = [];
+    for (let i = 0; i < 55; i++) ids.push(await startBg("true")); // > cap, so some are pruned
+    await waitDone(ids[ids.length - 1]); // let the batch finish
+    expect((await call("bash_output", {})).split("\n").length).toBe(50); // BG_TASK_CAP
+    expect(await call("bash_output", { id: running })).toContain("sleep 2"); // live task kept
+    expect(await call("bash_output", { id: ids[ids.length - 1] })).toContain("done"); // newest kept
+    // Other tests leave finished tasks in the registry, so which id is pruned varies;
+    // probe the front and require at least one to be gone with the right error.
+    let pruned = false;
+    for (const id of ids.slice(0, 20)) {
+      try { await call("bash_output", { id }); } catch (e: any) {
+        expect(e).toBeInstanceOf(ToolError);
+        expect(e.message).toContain("no background task");
+        pruned = true;
+        break;
+      }
+    }
+    expect(pruned).toBe(true);
+  });
 });
 
 describe("apply_patch", () => {

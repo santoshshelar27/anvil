@@ -84,4 +84,8 @@ export type Config = {
   // Off by default: the OS sandbox is macOS-only, so it cannot be the default without
   // silently changing behaviour on every other platform.
   sandbox: SandboxMode;
+  // §6.9: telemetry is off by default. Upload requires an explicit enable and a
+  // validated http(s) endpoint; the payload is coarse counters only.
+  telemetry: boolean;
+  telemetry_url: string;
 };

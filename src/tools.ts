@@ -255,6 +255,7 @@ async function runBash(args: any, ctx: ToolCtx): Promise<string> {
     });
     const task: BgTask = { id: bgNextId++, command, proc, status: "running", buf: "" };
     bgTasks.push(task);
+    pruneBgTasks();
     // Detached on purpose: no timeout and no abort wiring, so the task survives Ctrl-C.
     void (async () => {
       const feed = async (s: any) => {
@@ -266,6 +267,7 @@ async function runBash(args: any, ctx: ToolCtx): Promise<string> {
       };
       const [, , code] = await Promise.all([feed(proc.stdout), feed(proc.stderr), proc.exited]);
       task.status = `done (exit ${code})`;
+      pruneBgTasks();
     })();
     return `background task #${task.id} started (pid ${proc.pid}); use bash_output with id ${task.id} to read output`;
   }
@@ -313,9 +315,18 @@ async function runBash(args: any, ctx: ToolCtx): Promise<string> {
 // --- background tasks: detached bash runs; in-memory registry, recent output only, not persisted ---
 type BgTask = { id: number; command: string; proc: any; status: string; buf: string };
 const BG_BUF_CAP = 64_000; // keep the most recent output; bash_output tail= reads the end
+const BG_TASK_CAP = 50; // bound the registry; finished tasks are pruned oldest-first (T09)
 let bgTasks: BgTask[] = [];
 let bgNextId = 1;
 const capBuf = (s: string) => (s.length > BG_BUF_CAP ? s.slice(-BG_BUF_CAP) : s);
+
+// Finished tasks are pruned oldest-first; running ones never are. Pruning runs on both push
+// and completion, so a batch that all finishes after the last push still gets bounded.
+function pruneBgTasks() {
+  if (bgTasks.length <= BG_TASK_CAP) return;
+  let over = bgTasks.length - BG_TASK_CAP;
+  bgTasks = bgTasks.filter((t) => t.status === "running" || over-- <= 0);
+}
 
 async function runBgOutput(args: any): Promise<string> {
   if (args.id === undefined || args.id === null) {

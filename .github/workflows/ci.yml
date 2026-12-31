@@ -27,6 +27,11 @@ jobs:
       - run: bun run build
         timeout-minutes: 5
       - run: dist/anvil --version
+      # T08: the soak harness in fast mode. It stubs fetch, so no key or server is needed;
+      # this gates RSS growth and loop stability over a short scripted session. The real 8h
+      # gate (bun scripts/soak.ts --minutes 480) runs manually, not here.
+      - run: bun scripts/soak.ts --fast
+        timeout-minutes: 5
 
   # resolveShell's win32 branch and runEdit's CRLF path were only ever code-reviewed.
   # Tests only: whether Bun appends .exe to --outfile on Windows is unverified, so the

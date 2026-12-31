@@ -25,7 +25,7 @@ export function agentDirs(): string[] {
 }
 
 // Flat `key: value` frontmatter — no nested YAML, no dependency.
-function parseFrontmatter(text: string): { meta: Record<string, string>; body: string } {
+export function parseFrontmatter(text: string): { meta: Record<string, string>; body: string } {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   if (lines[0].trim() !== "---") return { meta: {}, body: text };
   const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");

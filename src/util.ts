@@ -11,7 +11,20 @@ import { homedir } from "node:os";
 // third-party code. A build or server that genuinely needs one can set it in its own env.
 // shortcut: a fixed list, so a future provider key added to config.ts must be added here too;
 // upgrade to a name-pattern filter if a credential ever leaks from an unlisted variable.
-const CREDENTIAL_ENV = ["ANVIL_API_KEY", "SPLASH_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+const CREDENTIAL_ENV = [
+  "ANVIL_API_KEY",
+  "SPLASH_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "COHERE_API_KEY",
+  "MISTRAL_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "TOGETHER_API_KEY",
+  "HF_TOKEN",
+];
 
 export function subprocessEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = { ...process.env };
@@ -52,7 +65,8 @@ export function escapesWorkspace(cwd: string, p: string): boolean {
   try {
     return escaped(realpathSync(cwd), realpathSync(b) + p.slice(b.length));
   } catch {
-    return false;
+    // Fail closed: if we cannot resolve the real path, treat it as escaping the workspace.
+    return true;
   }
 }
 

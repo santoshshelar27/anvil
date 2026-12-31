@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anvil — terminal-native AI coding agent</title>
+<meta name="description" content="Anvil is a terminal-native AI coding agent that runs on your machine, talks to a model endpoint you choose, and keeps every session log on disk. Quickstart, configuration, safety model, and a headless CI recipe.">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1f24; --muted: #5b6672; --line: #e3e8ee;
+    --code-bg: #f4f6f9; --accent: #0b5cad; --warn-bg: #fff8e6; --warn-line: #e6c35c;
+    --ok: #1a7f37; --no: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161b; --fg: #e6e9ec; --muted: #9aa4af; --line: #2a3138;
+      --code-bg: #1b2128; --accent: #6cb2ff; --warn-bg: #2a2410; --warn-line: #8a742a;
+      --ok: #57ab5a; --no: #e5534b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 20px 80px; }
+  header { padding: 56px 0 8px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  h1 .tag { font-size: 0.85rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; vertical-align: middle; margin-left: 10px; white-space: nowrap; }
+  .lede { color: var(--muted); font-size: 1.05rem; max-width: 60ch; }
+  nav { margin: 28px 0 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 0.95rem; }
+  nav a { color: var(--accent); text-decoration: none; margin-right: 18px; }
+  nav a:hover { text-decoration: underline; }
+  h2 { font-size: 1.35rem; margin: 48px 0 12px; letter-spacing: -0.01em; }
+  h3 { font-size: 1.05rem; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  a { color: var(--accent); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: var(--code-bg); border-radius: 4px; padding: 1px 5px; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 0.85rem; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .callout { background: var(--warn-bg); border-left: 4px solid var(--warn-line); border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 18px 0; }
+  .yes::before { content: "✓ "; color: var(--ok); font-weight: 700; }
+  .no::before { content: "✗ "; color: var(--no); font-weight: 700; }
+  ul { padding-left: 22px; }
+  li { margin: 6px 0; }
+  footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Anvil <span class="tag">v0.1.0 · P2 harness</span></h1>
+  <p class="lede">A terminal-native AI coding agent. It runs on your machine, talks to a model
+  endpoint you choose, and keeps every session log on disk where you can read it.</p>
+</header>
+
+<nav>
+  <a href="#quickstart">Quickstart</a>
+  <a href="#configuration">Configuration</a>
+  <a href="#safety">Safety model</a>
+  <a href="#ci">Headless &amp; CI</a>
+</nav>
+
+<h2 id="quickstart">Quickstart</h2>
+<p>Requires <a href="https://bun.sh">Bun</a> 1.0 or newer. There are no runtime dependencies.</p>
+<pre><code>git clone https://github.com/santoshshelar27/anvil.git
+cd anvil
+bun install                 # no-op in practice; keeps lockfile consumers happy
+bun run build               # optional: compiles dist/anvil, a single binary
+./dist/anvil --help</code></pre>
+<p>Or run straight from source with <code>bun src/index.ts</code>. Point Anvil at any
+OpenAI-compatible server — a key in the environment, or a local one:</p>
+<pre><code>export ANVIL_API_KEY=sk-...          # any OpenAI-compatible provider
+export ANVIL_MODEL=your-model-id
+anvil                                # interactive REPL
+anvil "summarise the failing tests"  # headless one-shot</code></pre>
+<p>With no <code>--model</code> given, Anvil auto-detects a provider in this order:
+<code>SPLASH_BASE_URL</code> (+ <code>SPLASH_API_KEY</code>) → <code>ANTHROPIC_API_KEY</code> →
+<code>OPENAI_API_KEY</code>. For a local model, set
+<code>ANVIL_BASE_URL=http://127.0.0.1:8000/v1</code> (or run Ollama / vLLM / llama.cpp on
+port 8000 with an OpenAI-compatible shim).</p>
+
+<h2 id="configuration">Configuration</h2>
+<p>Precedence, weakest to strongest: <strong>defaults → <code>~/.anvil/config.toml</code> →
+<code>./.anvil/config.toml</code> → environment → CLI flags</strong>.</p>
+<div class="callout"><strong>Never commit real API keys.</strong> Use environment variables
+(<code>ANVIL_API_KEY</code>, <code>SPLASH_API_KEY</code>, …) or a keyring/secret manager. The
+example config below uses synthetic placeholders.</div>
+<pre><code># ~/.anvil/config.toml — copy from config.example.toml in the repo
+
+[provider]
+kind = "openai"                # "openai" (OpenAI-compatible) or "anthropic"
+model = "your-model-id"
+# small_model = "your-7b-id"   # cheap model for internal calls (compaction)
+base_url = "http://127.0.0.1:8000/v1"
+# context_window = 131072      # enables auto-compaction at 85% of the window
+# input_price = 3.0            # USD per 1M input tokens — enables cost estimates
+# output_price = 15.0
+
+[permissions]
+mode = "default"               # default | accept-edits | plan | full-auto
+# sandbox = "workspace"        # macOS OS sandbox for bash; "off" everywhere else
+allow = ["bash(git status)", "bash(npm test*)"]   # deny wins over allow; allow wins over mode
+deny  = ["bash(rm*)"]
+
+[budgets]
+max_turns = 50                 # tool-turn budget per run
+# max_wall_time_min = 30       # wall clock per run; omit for no limit
+# max_cost_usd = 1.00          # spend per run; inert without provider prices
+
+# [[hook]]                     # shell commands on lifecycle events (home config only)
+# event = "preToolUse"         # exit 2 denies; exit 0 + {"args":{...}} replaces args
+# matcher = "bash"
+# command = "~/.anvil/audit-bash.sh"
+
+# [mcp.servers.docs]           # stdio MCP servers (home config only); tools register
+# command = "npx"              # as mcp__docs__&lt;tool&gt; and pass the same permission engine
+# args = ["-y", "@modelcontextprotocol/server-everything"]</code></pre>
+<p>Subagents and skills are markdown, not config: <code>~/.anvil/agents/*.md</code> and
+<code>~/.anvil/skills/&lt;name&gt;/SKILL.md</code> (or flat <code>*.md</code>) globally, with
+<code>./.anvil/…</code> project versions overriding same-named entries. Custom slash commands
+live in <code>~/.anvil/commands/*.md</code> with <code>$ARGUMENTS</code> expansion.</p>
+
+<table>
+  <tr><th>Variable</th><th>Effect</th></tr>
+  <tr><td><code>ANVIL_API_KEY</code> / <code>ANVIL_MODEL</code> / <code>ANVIL_BASE_URL</code></td><td>provider credentials, model, endpoint</td></tr>
+  <tr><td><code>ANVIL_MODE</code> / <code>ANVIL_MAX_TURNS</code></td><td>permission mode; tool-turn budget</td></tr>
+  <tr><td><code>ANVIL_SANDBOX</code></td><td><code>workspace</code> enables the macOS OS sandbox for bash</td></tr>
+  <tr><td><code>ANVIL_TELEMETRY</code> / <code>ANVIL_TELEMETRY_URL</code></td><td>opt-in telemetry; upload endpoint for coarse counters (off by default)</td></tr>
+  <tr><td><code>SPLASH_BASE_URL</code> / <code>SPLASH_API_KEY</code></td><td>local Splash server; highest-priority auto-detection</td></tr>
+</table>
+
+<h2 id="safety">Safety model</h2>
+<p>Three layers stand between a model's tool call and your machine. The first two are always on;
+the third is opt-in and macOS-only.</p>
+
+<h3>1 · Tool guards</h3>
+<p>Every file tool refuses paths outside the workspace and protected paths inside it:
+<code>.env</code>, <code>.git/</code>, SSH keys, cloud credentials, and system paths. This guard
+applies to <code>read</code> as well — reading a secret is the first thing an injected prompt
+tries, so the read path checks too.</p>
+
+<h3>2 · Permission engine</h3>
+<p>Every tool call is classified <code>read</code>, <code>write</code>, or <code>exec</code>.
+Reads are always allowed. Writes and execs go through the mode
+(<code>default</code> prompts, <code>accept-edits</code> auto-allows file edits, <code>plan</code>
+denies all writes, <code>full-auto</code> allows everything), glob-pattern allow/deny rules
+(deny wins), and a hard-deny list that no rule can override. A <code>preToolUse</code> hook can
+further modify or deny any call. Every decision is written to the session log.</p>
+
+<h3>3 · OS sandbox — opt-in, macOS only</h3>
+<p>With <code>--sandbox workspace</code> (or <code>ANVIL_SANDBOX=workspace</code>), every
+<code>bash</code> command runs under Apple Seatbelt (<code>sandbox-exec</code>). If the sandbox
+blocks a command, Anvil shows the failure and offers to re-run the same command unsandboxed;
+your answer is recorded in the session log beside the other permission decisions.</p>
+
+<h3>What is and is not sandboxed — stated plainly</h3>
+<ul>
+  <li class="yes"><strong>Sandboxed:</strong> the <code>bash</code> tool, and only on macOS with
+  the opt-in flag. Network is denied outright; file writes are denied everywhere except the
+  workspace directory (plus <code>/dev/null</code> and <code>/dev/tty</code>).</li>
+  <li class="no"><strong>Not sandboxed:</strong> the file tools (<code>read</code>,
+  <code>write</code>, <code>edit</code>, <code>apply_patch</code>) and
+  <code>glob</code>/<code>grep</code>/<code>ls</code>. They run as ordinary processes; what stops
+  them is the permission engine and the protected-path guards above, not the OS. Note that
+  <code>read</code> is always allowed by the engine — the protected-path guard is the only line
+  of defence between a read call and a secret file.</li>
+  <li class="no"><strong>Not sandboxed:</strong> MCP server processes, which spawn as ordinary
+  child processes gated only by the permission engine.</li>
+  <li class="no"><strong>Not sandboxed:</strong> everything on Linux and Windows. No OS
+  mechanism exists there, so the permission rules and tool guards are all standing between a
+  command and the machine.</li>
+  <li class="no"><strong>Not sandboxed, by Apple's own marking:</strong>
+  <code>sandbox-exec</code> is deprecated. It still works, which is why the sandbox is opt-in
+  rather than default, but it is not a supported long-term boundary.</li>
+</ul>
+<div class="callout"><strong>These are guardrails, not a jail.</strong> The permission engine
+decides what a tool call may do; the OS sandbox (macOS, opt-in) decides what the process can
+touch. Neither is a substitute for running untrusted code on a machine you don't care about.</div>
+<p><strong>Telemetry</strong> is off by default. Even when enabled, nothing leaves the machine
+without an explicitly configured http(s) endpoint, and the upload is coarse counters only —
+turns, tool calls, tokens, wall time. Never prompts, paths, or session contents.</p>
+
+<h2 id="ci">Headless &amp; CI</h2>
+<p>Headless mode runs one task and exits: <code>anvil -p "task"</code>, or read the task from
+stdin with <code>echo "task" | anvil -p</code>. <code>--output-format json</code> emits a single
+result object on stdout; <code>--mode plan</code> makes the run read-only (writes are denied),
+which is the safe default for CI. Exit codes: <code>0</code> ok, <code>130</code> interrupted,
+<code>1</code> error or budget exhausted, <code>2</code> bad CLI option.</p>
+<p>A GitHub Actions recipe — build from source, run a read-only review pass, keep the result:</p>
+<pre><code>name: anvil
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Build anvil from source
+        run: |
+          git clone --depth 1 https://github.com/santoshshelar27/anvil.git /tmp/anvil
+          cd /tmp/anvil &amp;&amp; bun install &amp;&amp; bun run build
+      - name: Run anvil (read-only)
+        env:
+          ANVIL_API_KEY: ${{ secrets.ANVIL_API_KEY }}
+          ANVIL_MODEL: your-model-id
+        run: |
+          /tmp/anvil/dist/anvil -p "review the diff for bugs and report findings" \
+            --output-format json --mode plan --max-turns 20 &gt; anvil-result.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-result
+          path: anvil-result.json</code></pre>
+<p>GitHub runners are Linux, so <code>--sandbox</code> does not apply there — the permission
+engine and tool guards are the boundary. A non-zero exit fails the step; add
+<code>if: always()</code> to the upload step (or <code>|| true</code> on the run) if you want
+the result artifact even when the agent errors.</p>
+
+<footer>
+  Anvil v0.1.0 · Apache-2.0 ·
+  <a href="https://github.com/santoshshelar27/anvil">repository</a> ·
+  <a href="https://github.com/santoshshelar27/anvil#readme">full README</a>
+  — this page covers quickstart, configuration, the safety model, and the CI recipe; the README
+  remains the complete reference.
+</footer>
+
+</div>
+</body>
+</html>

@@ -17,7 +17,7 @@ base_url = "http://127.0.0.1:8000/v1"   # example local server; replace
 # output_price = 15.0          # USD per 1M output tokens
 
 [permissions]
-mode = "default"               # "default" | "plan" | "full-auto"
+mode = "default"               # "default" | "accept-edits" | "plan" | "full-auto"
 # sandbox = "workspace"        # run bash under the macOS OS sandbox: no network, writes
                                # confined to the workspace. "off" (default) everywhere else.
 # Permission allow/deny patterns: "tool", "tool(glob)", or "tool(*)".
@@ -35,6 +35,14 @@ deny = [
 max_turns = 50                 # tool-turn budget per run
 # max_wall_time_min = 30       # wall clock per run; omit for no limit
 # max_cost_usd = 1.00          # spend per run; omit for no limit. Inert without provider prices.
+
+# Telemetry (§6.9): off by default. Nothing leaves the machine unless BOTH enabled
+# and upload_url are set. Home config only, like hooks and sandbox. Payload is
+# coarse counters only (turns, tool calls, tokens, wall time) — never prompts,
+# paths, or session contents.
+# [telemetry]
+# enabled = false
+# upload_url = "https://example.invalid/counters"
 
 # Hooks: shell commands run on lifecycle events; JSON payload on stdin.
 # Home config only — [[hook]] entries in a project ./.anvil/config.toml are ignored.

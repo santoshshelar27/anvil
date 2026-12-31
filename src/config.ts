@@ -14,6 +14,8 @@ export const DEFAULT_CONFIG: Config = {
   hooks: [],
   mcpServers: {},
   sandbox: "off",
+  telemetry: false,
+  telemetry_url: "",
 };
 
 export interface CliOverrides {
@@ -26,6 +28,8 @@ export interface CliOverrides {
   max_wall_time_min?: number;
   max_cost_usd?: number;
   sandbox?: SandboxMode;
+  telemetry?: boolean;
+  telemetry_url?: string;
 }
 
 export interface LoadResult {
@@ -85,6 +89,15 @@ function mergeToml(cfg: Config, data: Record<string, any>, warnings: string[], a
   }
   if (data.budgets) for (const k of ["max_turns", "max_wall_time_min", "max_cost_usd"] as const)
     if (typeof data.budgets[k] === "number") cfg[k] = data.budgets[k];
+  if (data.telemetry) {
+    // Home config only, like hooks/sandbox: a cloned repo must not silently enable
+    // telemetry or redirect where its counters are uploaded.
+    if (!allowHooks) warnings.push("config: [telemetry] ignored outside ~/.anvil/config.toml");
+    else {
+      if (typeof data.telemetry.enabled === "boolean") cfg.telemetry = data.telemetry.enabled;
+      if (typeof data.telemetry.upload_url === "string") cfg.telemetry_url = data.telemetry.upload_url;
+    }
+  }
   if (data.hook !== undefined) {
     // Project-local configs cannot register hooks: clone-and-open must not
     // auto-execute a repo's commands. Hooks load from the home config only.
@@ -157,6 +170,8 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   if (env.ANVIL_MODE && MODES.has(env.ANVIL_MODE)) cfg.mode = env.ANVIL_MODE as PermissionMode;
   if (env.ANVIL_MAX_TURNS && Number.isFinite(Number(env.ANVIL_MAX_TURNS))) cfg.max_turns = Number(env.ANVIL_MAX_TURNS);
   if (env.ANVIL_SANDBOX && SANDBOXES.has(env.ANVIL_SANDBOX)) cfg.sandbox = env.ANVIL_SANDBOX as SandboxMode;
+  if (env.ANVIL_TELEMETRY && env.ANVIL_TELEMETRY !== "0") cfg.telemetry = true;
+  if (env.ANVIL_TELEMETRY_URL) cfg.telemetry_url = env.ANVIL_TELEMETRY_URL;
 
   if (cli.kind && KINDS.has(cli.kind)) cfg.provider.kind = cli.kind;
   if (cli.model) cfg.provider.model = cli.model;
@@ -165,6 +180,16 @@ export async function loadConfig(cli: CliOverrides = {}): Promise<LoadResult> {
   if (cli.mode && MODES.has(cli.mode)) cfg.mode = cli.mode;
   if (cli.max_turns && Number.isFinite(cli.max_turns)) cfg.max_turns = cli.max_turns;
   if (cli.sandbox && SANDBOXES.has(cli.sandbox)) cfg.sandbox = cli.sandbox;
+  if (cli.telemetry) cfg.telemetry = true;
+  if (cli.telemetry_url) cfg.telemetry_url = cli.telemetry_url;
+
+  // An upload endpoint must be a real http(s) URL — warn and disable rather than
+  // fail the whole config load over one bad telemetry line.
+  if (cfg.telemetry_url) {
+    let ok = false;
+    try { const u = new URL(cfg.telemetry_url); ok = u.protocol === "http:" || u.protocol === "https:"; } catch { /* unparseable */ }
+    if (!ok) { warnings.push("config: telemetry_url is not an http(s) URL — upload disabled"); cfg.telemetry_url = ""; }
+  }
 
   // Auto-detect when no model configured. Note: ANTHROPIC_BASE_URL /
   // ANTHROPIC_AUTH_TOKEN are deliberately ignored — Claude Code itself sets

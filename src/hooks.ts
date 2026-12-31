@@ -1,5 +1,5 @@
 import type { HookConfig } from "./types";
-import { resolveShell, shellArgs } from "./util";
+import { resolveShell, shellArgs, subprocessEnv } from "./util";
 
 export const HOOK_EVENTS = new Set(["preToolUse", "postToolUse", "onCompact", "sessionStart", "sessionEnd"]);
 const HOOK_TIMEOUT_MS = 10_000; // short timeout per the plan; per-hook `timeout` overrides
@@ -77,6 +77,7 @@ async function runOne(
     // keep EOF (and this function) waiting past the deadline.
     proc = Bun.spawn(shellArgs(resolveShell(), h.command), {
       cwd: opts.cwd ?? process.cwd(),
+      env: subprocessEnv(),
       stdin: input,
       stdout: "pipe",
       stderr: "pipe",

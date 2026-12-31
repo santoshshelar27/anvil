@@ -7,6 +7,10 @@ const red = wrap("31");
 const yellow = wrap("33");
 const cyan = wrap("36");
 
+export const FRAME_MS = 16; // §9.6 KPI: UI frame <16ms
+
+export type FrameStats = { frames: number; slow: number; maxMs: number };
+
 export interface Ui {
   status(s: string): void;
   textDelta(t: string): void;
@@ -17,12 +21,33 @@ export interface Ui {
   warn(s: string): void;
   error(s: string): void;
   blank(): void;
+  frameStats?(): FrameStats; // Renderer only; silentUi has no frames to measure
 }
 
 export class Renderer implements Ui {
   private mode: "text" | "reasoning" | null = null;
+  private stats: FrameStats = { frames: 0, slow: 0, maxMs: 0 };
 
-  constructor(private quiet = false) {}
+  constructor(private quiet = false) {
+    // One public Ui call = one frame, timed against the <16ms KPI (§9.6).
+    // Methods that close the stream first (status, warn, …) count the nested
+    // endStream as its own frame — each is a separate terminal write.
+    for (const k of ["status", "textDelta", "reasoningDelta", "endStream", "toolBadge", "resultLine", "warn", "error", "blank"] as const) {
+      const fn = (this as any)[k].bind(this) as (...a: any[]) => void;
+      (this as any)[k] = (...a: any[]) => {
+        const t0 = performance.now();
+        fn(...a);
+        const ms = performance.now() - t0;
+        this.stats.frames++;
+        if (ms > this.stats.maxMs) this.stats.maxMs = ms;
+        if (ms > FRAME_MS) this.stats.slow++;
+      };
+    }
+  }
+
+  frameStats(): FrameStats {
+    return { ...this.stats };
+  }
 
   private out(s: string): void {
     if (!this.quiet) process.stdout.write(s);

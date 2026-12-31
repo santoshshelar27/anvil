@@ -125,8 +125,19 @@ describe("secret redaction", () => {
     const raw = await Bun.file(s.path).text();
     expect(raw).not.toContain(KEY);
     expect(raw).toContain("[redacted]");
-    // The in-memory copy feeds /export and rebuildMessages, so it must be redacted too.
+    // The in-memory copy is redacted too: it is a credential-bearing object in the process.
     expect(JSON.stringify(s.events)).not.toContain(KEY);
+  });
+
+  test("in-memory events are bounded while the file keeps everything", async () => {
+    const s = new Session();
+    made.push(s.id);
+    await s.init();
+    for (let i = 0; i < 520; i++) await s.append("user", { text: `m${i}` });
+    expect(s.events.length).toBe(500); // EVENT_CAP in session.ts
+    expect(s.events[0].text).toBe("m20"); // oldest dropped
+    expect(s.events[499].text).toBe("m519"); // newest kept
+    expect((await loadSessionEvents(s.id)).length).toBe(520); // the file is the record
   });
 
   test("ordinary prose is not collateral damage", async () => {
