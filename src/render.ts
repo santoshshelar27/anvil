@@ -101,6 +101,43 @@ export function formatPermissionBox(tool: string, subject: string, preview: stri
   return [top, ...body, bot].join("\n");
 }
 
+export function formatFooter(info: {
+  model: string;
+  cwd: string;
+  mode: string;
+  promptTokens: number;
+  completionTokens: number;
+  contextTokens?: number;
+  turns: number;
+  wallSecs: string;
+  contextWindow?: number;
+  cost?: number | null;
+}): string {
+  const folder = info.cwd.split(/[\\/]/).filter(Boolean).pop() || info.cwd;
+  const parts = [
+    info.model,
+    folder,
+    info.mode === "full-auto" ? yellow(info.mode) : info.mode === "default" ? green(info.mode) : cyan(info.mode),
+    `↑${fmtCompact(info.promptTokens)} ↓${fmtCompact(info.completionTokens)}`,
+    `${info.turns} turns`,
+    `${info.wallSecs}s`,
+  ];
+  const ctxTok = info.contextTokens ?? 0;
+  if (info.contextWindow && info.contextWindow > 0 && ctxTok > 0) {
+    const pct = Math.min(100, Math.round((ctxTok / info.contextWindow) * 100));
+    parts.push(pct >= 75 ? yellow(`ctx ${pct}%`) : `ctx ${pct}%`);
+  }
+  if (info.cost !== undefined && info.cost !== null) parts.push(`$${info.cost.toFixed(4)}`);
+  return `  ${dim(parts.join("  ·  "))}`;
+}
+
+function fmtCompact(n: number): string {
+  if (!Number.isFinite(n)) return "?";
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
+  return String(n);
+}
+
 // Lightweight line-level Markdown styling for streamed assistant text.
 function formatInline(s: string): string {
   if (!COLOR) return s;
@@ -221,9 +258,9 @@ export class Renderer implements Ui {
     }
   }
 
-  reasoningDelta(t: string): void {
-    this.setMode("reasoning");
-    this.out(dim(t));
+  reasoningDelta(_t: string): void {
+    // Hidden in terminal so internal model thinking doesn't clutter the output.
+    // The animated turn spinner stays active until visible text or a tool call arrives.
   }
 
   textDelta(t: string): void {

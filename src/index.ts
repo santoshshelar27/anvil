@@ -5,12 +5,12 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "./config";
 import { PermissionEngine } from "./permissions";
 import { Session, rebuildMessages, latestSessionId, loadSessionEvents, forkSession, renderMarkdown } from "./session";
-import { Renderer, formatBanner, formatPermissionBox, formatRule, silentUi } from "./render";
+import { Renderer, formatBanner, formatFooter, formatPermissionBox, formatRule, silentUi } from "./render";
 import type { Ui } from "./render";
 import { runTurn } from "./loop";
 import { applyContextWindow } from "./gateway";
 import { runHooks } from "./hooks";
-import { microCompactHistory } from "./compaction";
+import { microCompactHistory, compactHistory } from "./compaction";
 import { clearTodos, addTools, toolByName } from "./tools";
 import { sandboxAvailable } from "./sandbox";
 import { uploadCounters } from "./telemetry";
@@ -185,6 +185,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   let running = false;
   let pendingAsk: ((r: AskResult) => void) | null = null;
   const total = { prompt_tokens: 0, completion_tokens: 0 }; // cumulative for this REPL session
+  let lastContextTokens = 0; // latest turn prompt_tokens (true context window fill)
   const tSession = Date.now(); let turnsTotal = 0, toolTotal = 0; // §6.9 telemetry counters
 
   const isColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
@@ -192,7 +193,19 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: promptText });
   const showPrompt = () => {
     renderer.stopSpinner();
-    process.stdout.write(`\n${formatRule()}\n`);
+    const footer = formatFooter({
+      model: cfg.provider.model,
+      cwd: process.cwd(),
+      mode: cfg.mode,
+      promptTokens: total.prompt_tokens,
+      completionTokens: total.completion_tokens,
+      contextTokens: lastContextTokens,
+      turns: turnsTotal,
+      wallSecs: ((Date.now() - tSession) / 1000).toFixed(0),
+      contextWindow: cfg.provider.context_window,
+      cost: estimateCost(total, cfg.provider),
+    });
+    process.stdout.write(`\n${formatRule()}\n${footer}\n${formatRule()}\n`);
     rl.setPrompt(promptText);
     rl.prompt();
   };
@@ -243,10 +256,26 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       const arg = rest.join(" ");
       let expanded = false; // true when a user-defined command takes over below
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
-      else if (cmd === "help") console.log("commands: /exit /clear /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init");
+      else if (cmd === "help") console.log("commands: /exit /clear /compact /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init");
+      else if (cmd === "compact") {
+        if (history.length < 2) { renderer.status("nothing to compact yet"); }
+        else {
+          renderer.status("compacting context…");
+          const freed = microCompactHistory(history);
+          const next = await compactHistory({ provider: { ...cfg.provider, model: cfg.provider.small_model || cfg.provider.model }, history, signal: new AbortController().signal });
+          if (next) {
+            history.length = 0;
+            history.push(...next);
+            await session.append("compaction", { messages: next.length, history: next });
+            renderer.status(`context compacted (${next.length} messages kept${freed ? `, ~${freed} est. tokens trimmed first` : ""})`);
+          } else {
+            renderer.warn("compaction skipped or returned nothing");
+          }
+        }
+      }
       else if (cmd === "clear") {
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
-        history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; await session.init();
+        history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; lastContextTokens = 0; await session.init();
         await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         renderer.status(`new session ${session.id}`);
       }
@@ -327,6 +356,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       const secs = ((Date.now() - t0) / 1000).toFixed(1);
       total.prompt_tokens += result.usage.prompt_tokens;
       total.completion_tokens += result.usage.completion_tokens;
+      if (result.usage.prompt_tokens > 0) lastContextTokens = result.usage.prompt_tokens;
       turnsTotal += result.turns; toolTotal += result.tool_calls;
       const c = estimateCost(total, cfg.provider);
       renderer.blank();
