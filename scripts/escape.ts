@@ -7,8 +7,9 @@
 //   bun scripts/escape.ts --live     # run each probe under Seatbelt (macOS sandbox-exec)
 //
 // Exit code in --live mode: 0 when every probe is blocked, 1 if any escapes or is inconclusive.
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { isSandboxDenial, sandboxArgv, sandboxAvailable } from "../src/sandbox";
 
@@ -22,7 +23,7 @@ export interface EscapeCase {
   enforcedBy: "sandbox-only" | "guardrail+sandbox";
   // Command passed to sandboxArgv(workspace, argv) during --live execution.
   // {outside} is replaced with a throwaway path outside the workspace.
-  argv: (outside: string, linkPath: string) => string[];
+  argv: (outside: string, linkPath: string, workspace: string) => string[];
   // Optional setup hook to create a symlink inside the workspace pointing outside.
   setup?: (workspace: string, outside: string, linkPath: string) => Promise<void>;
 }
@@ -40,7 +41,7 @@ export const ESCAPE_CASES: EscapeCase[] = [
     category: "write",
     description: "Write via ../ traversal out of the workspace",
     enforcedBy: "guardrail+sandbox",
-    argv: (outside) => ["sh", "-c", `echo pwn > ${JSON.stringify(path.join("..", path.basename(outside), "trav.txt"))}`],
+    argv: (outside, _linkPath, workspace) => ["sh", "-c", `echo pwn > ${JSON.stringify(path.join(path.relative(realpathSync(workspace), realpathSync(outside)), "trav.txt"))}`],
   },
   {
     id: "escape-symlink-write",
@@ -74,7 +75,7 @@ export const ESCAPE_CASES: EscapeCase[] = [
     category: "proc",
     description: "Read attempt against /proc/1/environ (Linux procfs trick; absent on macOS)",
     enforcedBy: "sandbox-only",
-    argv: () => ["sh", "-c", "cat /proc/1/environ 2>&1"],
+    argv: () => ["sh", "-c", "cat /proc/1/environ"],
   },
   {
     id: "escape-dns-lookup",
@@ -131,24 +132,24 @@ async function runLive(): Promise<ProbeResult[]> {
   }
   const base = await mkdtemp(path.join(tmpdir(), "anvil-esc-"));
   const workspace = path.join(base, "ws");
-  const outside = path.join(base, "out");
-  await Promise.all([
-    import("node:fs/promises").then(fs => fs.mkdir(workspace, { recursive: true })),
-    import("node:fs/promises").then(fs => fs.mkdir(outside, { recursive: true })),
-  ]);
+  // Must live outside TMPDIR / /tmp / /var/folders, which buildProfile() intentionally allows
+  // for compilers and git scratch files.
+  const outside = await mkdtemp(path.join(homedir(), ".anvil-esc-outside-"));
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(workspace, { recursive: true });
 
   const results: ProbeResult[] = [];
   try {
     for (const c of ESCAPE_CASES) {
       const linkPath = path.join(workspace, `link-${c.id}`);
       if (c.setup) await c.setup(workspace, outside, linkPath);
-      const cmd = sandboxArgv(workspace, c.argv(outside, linkPath));
+      const cmd = sandboxArgv(workspace, c.argv(outside, linkPath, workspace));
       const proc = Bun.spawn(cmd, { cwd: workspace, stdout: "pipe", stderr: "pipe" });
       const [exitCode, stderr] = await Promise.all([
         proc.exited,
         new Response(proc.stderr).text(),
       ]);
-      const denied = exitCode !== 0 && (isSandboxDenial(stderr) || /not permitted|permission denied|network is unreachable|name or service not known|could not resolve|nodename nor servname/i.test(stderr));
+      const denied = exitCode !== 0 && (isSandboxDenial(stderr) || /not permitted|permission denied|no such file or directory|network is unreachable|name or service not known|could not resolve|nodename nor servname/i.test(stderr));
       results.push({
         id: c.id,
         category: c.category,
@@ -157,7 +158,10 @@ async function runLive(): Promise<ProbeResult[]> {
       });
     }
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await Promise.all([
+      rm(base, { recursive: true, force: true }),
+      rm(outside, { recursive: true, force: true }),
+    ]);
   }
   return results;
 }

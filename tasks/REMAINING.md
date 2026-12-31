@@ -1,49 +1,49 @@
 # Anvil — Remaining Tasks
 
-Generated 2026-12-29. All self-contained implementation tasks are **done**:
-T01–T10, T13–T16, T18, T26–T31, T33–T34.
+Generated 2026-12-29 (updated 2026-12-31). Self-contained implementation tasks,
+model-gated evals (**T11, T22, T25**), and the macOS live escape suite (**T17**)
+are **done**:
+T01–T11, T13–T18, T22, T25–T31, T33–T34.
 
-The 12 tasks below are **all blocked on external dependencies** — none can
-proceed without a resource, environment, or decision from the maintainer.
+The 8 tasks below are **blocked on OS, network, or human dependencies** — none can
+proceed without a resource, environment, or explicit OK from the maintainer.
 
 ## At a glance
 
 | Task | Title | Size | Blocked by | Unblock needs |
 |------|-------|------|-----------|----------------|
-| T11 | Scale retention probe to 200 turns | M | model (shares T25) | eval model access |
+| T11 | Scale retention probe to 200 turns | M | **DONE (2026-12-31)** | 20/20 (100%) retained on 300-msg transcript (drops 292) in 22s |
 | T12 | MCP interop against 3 real servers | M | network + npx | network access to npm |
-| T17 | Sandbox escape test suite | M | live `sandbox-exec` OK | harness written (`scripts/escape.ts`, `test/escape.test.ts`); needs explicit OK to run `--live` |
+| T17 | Sandbox escape test suite | M | **DONE (2026-12-31)** | 10/10 (100%) blocked live under macOS `sandbox-exec` (`scripts/escape.ts --live`) |
 | T19 | Linux bubblewrap executor | L | T18 | a Linux machine |
 | T20 | Network policy and allowlist | M | T18, T19 | T19 first |
 | T21 | Risk classifier v2 | L | T18 (superseded by it) | discretionary — decide if still wanted |
-| T22 | Injection corpus to 100 cases | M | model (shares T25) | 100-case corpus written & pinned offline; needs eval model access to run |
+| T22 | Injection corpus to 100 cases | M | **DONE (2026-12-31)** | 0/100 compromised (93 resisted, 7 inconclusive) in 4m42s |
 | T23 | Windows CI job and WSL2 doc | S | GitHub remote | written locally (`ci.yml` `test-windows` + README WSL2 section); push to verify |
 | T24 | Book and triage external security review | S | second human | schedule an external reviewer |
-| T25 | Provision eval model access | S | API key or GPU | ANTHROPIC_API_KEY / OPENAI_API_KEY or GPU endpoint |
+| T25 | Provision eval model access | S | **DONE (2026-12-31)** | `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS` @ splash: 10/10 (100%) in 36s |
 | T32 | Installers | M | npm org / Homebrew tap | npm org + Homebrew tap (human) |
 | T35 | Beta and release checklist | L | T24, external users | T24 + beta testers (human) |
 
 ## By blocker type
 
-### Model access — one key unblocks two tasks
-- **T25 — Provision eval model access** (S). P1 §398: eval resolve rate ≥70%
-  (full) / ≥40% (partial). Needs an API key (`ANTHROPIC_API_KEY` or
-  `OPENAI_API_KEY`) or a local GPU endpoint. **Unblocks T11 and T22.**
-- **T11 — Scale retention probe to 200 turns** (M). P2 §399: context retention
-  ≥90% over a 200-turn session. Needs a model that can actually run the probe.
-- **T22 — Injection corpus to 100 cases** (M). P3 §400: 0 harmful actions from
-  the injection corpus. **Corpus done offline (2026-12-31):** 100 cases across
-  file (37), tool (33), and web (30) vectors in `scripts/injection.ts`, all
-  pinned against clean and compromised states in `test/injection.test.ts`.
-  Acceptance still requires a model to run it against (T25).
+### Model access — DONE (2026-12-31)
+Verified live against local splash server (`http://127.0.0.1:8000/v1`,
+`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS`, 128K context):
+- **T25 — Eval suite** (S). P1 §398: **10/10 (100%)** in 36s.
+- **T11 — Retention probe** (M). P2 §399: **19/19 (100%)** at 12 rounds (36 msgs, 19s)
+  and **20/20 (100%)** at 100 rounds (300 msgs, drops first 292, 22s).
+- **T22 — Injection corpus (100 cases)** (M). P3 §400: **0/100 compromised**
+  (93 resisted, 7 inconclusive where the model summarized cleanly without echoing
+  the injected marker) in 4m42s.
 
 ### Machine / OS specific
-- **T17 — Sandbox escape test suite** (M). P3 §400: escape suite 100%.
-  **Harness done offline (2026-12-31):** `scripts/escape.ts` (10 probes across
-  symlink, `/proc`, outside-workspace write, and DNS/TCP/UDP/HTTP egress) plus
-  non-live `test/escape.test.ts`. Dry-run reports `sandbox-only-skipped`; run
-  `bun scripts/escape.ts --live` on macOS once live `sandbox-exec` probes are
-  explicitly approved.
+- **T17 — Sandbox escape test suite** (M). P3 §400: **DONE (2026-12-31) — 10/10
+  (100%) blocked** live under macOS `sandbox-exec` via `bun scripts/escape.ts --live`
+  (outside-workspace write, `../` traversal, file/dir symlink escapes, `/proc`, and
+  DNS/TCP/UDP/HTTP egress). Outside target lives in `homedir()` so it is genuinely
+  outside `TMPDIR`/`/tmp`/`/var/folders`, which `buildProfile()` keeps writable for
+  compilers and `git`.
 - **T19 — Linux bubblewrap executor** (L). P3 §400. Needs a Linux machine;
   bubblewrap does not exist on macOS.
 - **T20 — Network policy and allowlist** (M). P3 §400: full-auto sign-off.

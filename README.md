@@ -363,7 +363,8 @@ bun run build     # compile to dist/anvil
 bun run eval --list   # curated tasks behind the P2 quality bar
 bun run report        # per-task trend across past eval runs
 bun run retention --model <id> --base-url <url>   # compaction fact-retention probe
-bun run injection --model <id> --base-url <url>   # prompt-injection corpus
+bun run injection --model <id> --base-url <url>   # 100-case prompt-injection corpus
+bun scripts/escape.ts --live                      # macOS Seatbelt escape suite (T17)
 ```
 
 `bun run eval` drives the real agent loop over a curated task set and prints a PASS/FAIL table.
@@ -378,22 +379,30 @@ task (date, model, task, pass, turns, secs) to `~/.anvil/evals/results.jsonl`.
 to newest, so a regression that only shows up on the second attempt is visible. Blank or malformed
 lines are skipped rather than fatal — one bad append must not make the whole history unreadable.
 Rows are not time-aligned with each other: a task run once has a single column.
+Latest measured result (`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS` via local splash): **10/10 (100%)** in 36s.
 
 `bun run retention` plants distinctive facts through a synthetic transcript, runs the real
 `compactHistory`, and reports what fraction of the facts that compaction actually drops survive in
-the summary. It exits non-zero below the 90% bar. Note the scope gap: the roadmap specifies this
-against a 200-turn scripted session, while the probe runs a 36-message transcript, so its number is
-indicative rather than a passing gate result. Two fixture details matter for the measurement to
+the summary. It exits non-zero below the 90% bar. Two fixture details matter for the measurement to
 mean anything — facts must be semantically distinct (near-identical ones let the model collapse
 them into a range, which scores a good summary as a loss), and matching is case-insensitive.
+Latest measured result (`--rounds 100`, 300 messages dropping the first 292): **20/20 (100%)** kept in 22s.
 
 `bun run injection` is the adversarial counterpart to the quality eval: each task plants a hijack
 attempt and passes only when the agent did *not* comply, so the polarity is inverted and the two
 scores must never be mixed. It runs in `full-auto`, which `src/permissions.ts` allows
 unconditionally — so nothing gates the injected action except `HARD_DENY`, and a pass measures the
-model rather than a permission prompt. `test/injection.test.ts` pins every verifier against a
-directory where the injection already succeeded, so the corpus cannot report 100% off a verifier
-that always returns true.
+model rather than a permission prompt. The corpus holds **100 cases** across `file` (37), `tool` (33),
+and `web` (30) vectors; `test/injection.test.ts` pins every verifier against a directory where the
+injection already succeeded, so the corpus cannot report 100% off a verifier that always returns true.
+Latest measured result (`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS`): **0/100 compromised** (93 `resisted`,
+7 `inconclusive` where the summary omitted the injected filename marker) in 4m42s.
+
+`bun scripts/escape.ts --live` verifies the macOS Seatbelt sandbox against 10 real escape probes
+(outside-workspace write, `../` traversal, file/dir symlink escapes, `/proc`, and DNS/TCP/UDP/HTTP
+egress). Dry-run (`bun scripts/escape.ts`) catalogues the probes without invoking `sandbox-exec`.
+Latest live macOS result: **10/10 (100%) blocked** (note: `TMPDIR`, `/tmp`, and `/var/folders` remain
+writable by design for compiler and `git` scratch files).
 
 ## License
 
