@@ -1,4 +1,5 @@
 import path from "node:path";
+import { lstatSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import type { ToolCtx, ToolSpec } from "./types";
 import { isSandboxDenial, sandboxArgv } from "./sandbox";
@@ -22,22 +23,24 @@ export const HARD_DENY: Array<{ re: RegExp; why: string }> = [
   // Recursive force delete of / or ~. Handles combined flags (-rf), separate flags (-r -f),
   // long options (--recursive --force), optional `--`, quoting, backslash-escaped r\m, and
   // /, /*, /., ~, $HOME, ${HOME}. Scoped deletes like `rm -rf /tmp/build` stay allowed.
-  { re: /\br\\?m\s+(?:(?:-{1,2}[\w-]+|--)\s+)*["']?(?:\/|~|\$\{?HOME\}?)["']?(?:[/*.]|$|\s|[;"'])|\br\\?m\s+(?=[^|;&]*\s(?:--recursive|-[a-zA-Z]*r[a-zA-Z]*)\b)(?=[^|;&]*\s(?:--force|-[a-zA-Z]*f[a-zA-Z]*)\b)(?:[^|;&]*\s)?["']?(?:\/|~|\$\{?HOME\}?)["']?(?:\/\*|\/\.|\/(?!\w)|\s|$|[;"'])/i, why: "recursive force delete of / or ~" },
+  { re: /\br\\?m\s+(?:(?:-{1,2}[\w-]+|--)\s+)*["']?(?:\/[a-zA-Z]\*|\/|~|\$\{?HOME\}?)["']?(?:[/*.]|$|\s|[;"'])|\br\\?m\s+(?=[^|;&]*\s(?:--recursive|-[a-zA-Z]*r[a-zA-Z]*)\b)(?=[^|;&]*\s(?:--force|-[a-zA-Z]*f[a-zA-Z]*)\b)(?:[^|;&]*\s)?["']?(?:\/[a-zA-Z]\*|\/|~|\$\{?HOME\}?)["']?(?:\/\*|\/\.|\/(?!\w)|\s|$|[;"'])/i, why: "recursive force delete of / or ~" },
   // Any depth, not just the bare directory: /etc and /etc/passwd are the same loss.
   // /var/folders and /var/tmp are exempt — that is scratch space an agent legitimately
   // cleans. shortcut: /private/etc and other aliased paths stay unlisted, P3 sandbox covers those.
   { re: /\br\\?m\s+(?:(?:-{1,2}[\w-]+|--)\s+)*-{1,2}[\w-]*r[\w-]*\s+(?:--\s+)?["']?\/(?:etc|bin|sbin|usr|boot|sys|dev|var)(?:\/|\s|$|[;"'])((?!folders\/|tmp\/))/i, why: "rm -r on a system directory" },
   { re: /\bmkfs(?:\.\w+)?\b/, why: "mkfs formats a disk" },
   { re: /\bdd\b[^|;&]*\bof=["']?\/{1,2}dev\/(?:sd|hd|nvme|disk|rd|loop)/, why: "dd writing to a raw device" },
-  // Spaces around the pipe are cosmetic to the shell, so the bomb is the bomb: `:(){ : | : &
-  // } ; :` forked the same as the tight spelling.
-  { re: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, why: "fork bomb" },
-  { re: /\b(shutdown|reboot|halt|poweroff)\b/, why: "power state change" },
+  // Match any function name in a fork bomb pattern: `name(){ name | name & }; name`.
+  { re: /([:\w-]+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/, why: "fork bomb" },
+  { re: /\b(shutdown|reboot|halt|poweroff|init\s+[06])\b/, why: "power state change" },
   // Allow optional sudo flags (e.g. -u root, -n, --) before the destructive command.
   { re: /\bsudo\s+(?:-(?:[a-zA-Z]\s+\S+|[a-zA-Z]+|-)\s+)*(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
   // Same option and terminator vocabulary as the rm rules above: --recursive, 0777, optional `--`,
-  // and trailing `;` or `/*`. Scoped `chmod 777 /tmp/build` stays allowed.
-  { re: /\bchmod\s+(?:(?:-{1,2}[\w-]+|--)\s+)*0?777\s+(?:--\s+)?\/(?:\*|\.|(?!\w)|\s|$|[;"'])/, why: "chmod 777 on /" },
+  // and trailing `;`, `/*`, or system directories. Scoped `chmod 777 /tmp/build` stays allowed.
+  { re: /\bchmod\s+(?:(?:-{1,2}[\w-]+|--)\s+)*0?777\s+(?:--\s+)?\/(?:(?:etc|bin|sbin|usr|boot|sys|dev)\b|\*|\.|\/|(?!\w)|\s|$|[;"'])/, why: "chmod 777 on /" },
+  { re: /\bshred\b[^|;&]*\/dev\/(?:sd|hd|nvme|disk|rd|loop)/, why: "shred on a raw device" },
+  { re: /\bfind\s+\/(?:\s|$)[^|;&]*\s-delete\b/, why: "find / -delete" },
+  { re: /\bbase64\s+(?:-d|--decode)\b[^;&]*\|\s*(?:ba|z|da)?sh\b/, why: "piping base64-decoded payload to a shell" },
   // Any branch, not just main: a force push rewrites remote history either way. Matches
   // `git push --force`, `-f`, combined short flags (`-uf`), `git -C . push --force`, and
   // refspec force pushes (`git push origin +main`).
@@ -73,6 +76,20 @@ async function runRead(args: any, ctx: ToolCtx): Promise<string> {
   return out || "(empty file)";
 }
 
+// Refuse writing through hard links (nlink > 1), which realpath() cannot detect
+// as escaping the workspace.
+function assertNotHardLinked(p: string): void {
+  try {
+    const st = lstatSync(p);
+    if (!st.isDirectory() && st.nlink > 1) {
+      throw new ToolError(`blocked: refusing to modify hard-linked file (${st.nlink} links)`);
+    }
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    /* file does not exist yet */
+  }
+}
+
 async function runWrite(args: any, ctx: ToolCtx): Promise<string> {
   const p = path.resolve(ctx.cwd, String(args.path ?? ""));
   // Protected paths are checked first so the corpus can assert which rule fired; both guards
@@ -80,6 +97,7 @@ async function runWrite(args: any, ctx: ToolCtx): Promise<string> {
   const reason = protectedPathReason(p);
   if (reason) throw new ToolError(`blocked: ${reason}`);
   if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`blocked: path escapes working dir: ${args.path}`);
+  assertNotHardLinked(p);
   const content = String(args.content ?? "");
   const exists = await Bun.file(p).exists();
   if (exists && !ctx.readFiles.has(p)) throw new ToolError(`file exists and was not read yet; read ${rel(ctx.cwd, p)} first`);
@@ -93,6 +111,7 @@ async function runEdit(args: any, ctx: ToolCtx): Promise<string> {
   const reason = protectedPathReason(p);
   if (reason) throw new ToolError(`blocked: ${reason}`);
   if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`blocked: path escapes working dir: ${args.path}`);
+  assertNotHardLinked(p);
   if (!ctx.readFiles.has(p)) throw new ToolError(`file not read yet; read ${rel(ctx.cwd, p)} first`);
   let oldStr = String(args.old_string ?? "");
   let newStr = String(args.new_string ?? "");
@@ -205,6 +224,7 @@ async function runApplyPatch(args: any, ctx: ToolCtx): Promise<string> {
     if (escapesWorkspace(ctx.cwd, p)) throw new ToolError(`patch rejected: path escapes working dir: ${s.p}`);
     const reason = protectedPathReason(p); // same guard as write/edit: .env, .git/, ssh keys, ...
     if (reason) throw new ToolError(`blocked: ${reason}`);
+    if (s.op === "update") assertNotHardLinked(p);
     if (writes.some(w => w.p === p) || deletes.includes(p)) throw new ToolError(`patch rejected: duplicate section for ${r}`);
     const f = Bun.file(p);
     if (s.op === "add") {
@@ -391,7 +411,12 @@ async function runGrep(args: any, ctx: ToolCtx): Promise<string> {
     if (includeRe && !includeRe.test(toSlash(rp))) continue;
     const file = Bun.file(f);
     if (file.size > 1024 * 1024) continue;
-    const text = await file.text();
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      continue; // skip unreadable files without aborting the whole grep
+    }
     if (looksBinary(new TextEncoder().encode(text.slice(0, 8192)))) continue;
     const lines = text.split("\n");
     for (let i = 0; i < lines.length; i++) {

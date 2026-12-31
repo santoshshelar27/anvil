@@ -8,7 +8,7 @@
 //
 // Always restores raw mode and exits the alternate screen on close/exit/crash.
 import { formatBanner, formatPermissionBox, type Ui, type FrameStats, FRAME_MS } from "./render";
-import { rel, toSlash, walkFiles } from "./util";
+import { rel, stripUnsafeAnsi, toSlash, walkFiles } from "./util";
 
 const COLOR = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
@@ -338,7 +338,7 @@ export class FullScreenTui implements Ui {
   textDelta(t: string): void {
     this.stopSpinner();
     this.inStream = true;
-    this.streamRaw += t;
+    this.streamRaw += stripUnsafeAnsi(t);
     let nl: number;
     while ((nl = this.streamRaw.indexOf("\n")) !== -1) {
       const rawLine = this.streamRaw.slice(0, nl);
@@ -376,7 +376,8 @@ export class FullScreenTui implements Ui {
     this.endStream();
     const label = TOOL_LABELS[name] ?? name;
     const cols = process.stdout.columns || 80;
-    const argText = summary ? dim(`(${clipPlain(summary, Math.max(16, cols - label.length - 8))})`) : "";
+    const safe = stripUnsafeAnsi(summary);
+    const argText = safe ? dim(`(${clipPlain(safe, Math.max(16, cols - label.length - 8))})`) : "";
     this.pushRawLines([`${green("●")} ${bold(label)}${argText}`]);
     this.scrollOffset = 0;
     this.scheduleRender();
@@ -384,7 +385,7 @@ export class FullScreenTui implements Ui {
 
   resultLine(s: string): void {
     const cols = process.stdout.columns || 80;
-    this.pushRawLines([dim(`  └ ${clipPlain(s, Math.max(16, cols - 6))}`), ""]);
+    this.pushRawLines([dim(`  └ ${clipPlain(stripUnsafeAnsi(s), Math.max(16, cols - 6))}`), ""]);
     this.scrollOffset = 0;
     this.scheduleRender();
   }

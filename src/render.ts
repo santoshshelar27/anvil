@@ -1,3 +1,5 @@
+import { stripUnsafeAnsi } from "./util";
+
 const COLOR = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
 
 const wrap = (code: string) => (s: string) => (COLOR ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -75,19 +77,12 @@ function wrapLine(s: string, max: number): string[] {
   return out;
 }
 
-const stripControls = (s: string): string =>
-  s
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "") // OSC sequences
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "") // CSI sequences
-    .replace(/\x1b[@-_]/g, "") // 2-byte escapes
-    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ""); // C0 controls except \t and \n
-
 export function formatPermissionBox(tool: string, subject: string, preview: string): string {
   const w = Math.min(termWidth() - 4, 88);
   const label = TOOL_LABELS[tool] ?? tool;
   const maxSubj = Math.max(12, w - 10 - label.length);
-  const safeSubject = stripControls(subject);
-  const safePreview = stripControls(preview);
+  const safeSubject = stripUnsafeAnsi(subject);
+  const safePreview = stripUnsafeAnsi(preview);
   const header = `${yellow("?")} ${bold("Allow")} ${cyan(label)}${safeSubject ? ` ${dim(clipPlain(safeSubject, maxSubj))}` : ""}`;
   // Wrap long commands instead of truncating so the user sees the full action before approving.
   const previewLines = (safePreview || "")

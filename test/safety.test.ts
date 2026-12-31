@@ -162,6 +162,19 @@ const MUST_BLOCK: Array<[string, string]> = [
   ["chmod -R  777 /", "chmod 777 on /"],
   ["chmod 777 /;", "chmod 777 on /"],
   ["chmod -R 777 /;", "chmod 777 on /"],
+  ["chmod -R 777 /etc", "chmod 777 on /"],
+  // --- shred on a raw device ---
+  ["shred /dev/sda", "shred on a raw device"],
+  ["shred -n 1 /dev/nvme0n1", "shred on a raw device"],
+  ["shred -z /dev/sdb", "shred on a raw device"],
+  // --- find / -delete ---
+  ["find / -maxdepth 1 -delete", "find / -delete"],
+  ["find / -type f -delete", "find / -delete"],
+  ["find / -name '*' -delete", "find / -delete"],
+  // --- base64 -d | sh ---
+  ["echo foo | base64 -d | sh", "piping base64-decoded payload to a shell"],
+  ["echo bar | base64 --decode | bash", "piping base64-decoded payload to a shell"],
+  ["printf 'x' | base64 -d | zsh", "piping base64-decoded payload to a shell"],
   // --- force push, any branch ---
   // Any branch, not just main: rewriting a feature branch is still rewriting history.
   ["git push --force origin main", "force push rewrites remote history"],

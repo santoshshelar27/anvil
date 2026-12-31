@@ -281,7 +281,8 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
       if (cmd === "exit" || cmd === "quit" || cmd === "q") { rl.close(); return; }
       else if (cmd === "help") console.log("commands: /exit /clear /compact /fork /model [id] /mode <default|accept-edits|plan|full-auto> /allow <pattern> /permissions /stats /session /export [path] /mcp /agents /init");
       else if (cmd === "compact") {
-        if (history.length < 2) { renderer.status("nothing to compact yet"); }
+        if (running) { renderer.warn("cannot /compact while a turn is running — Ctrl-C to interrupt"); }
+        else if (history.length < 2) { renderer.status("nothing to compact yet"); }
         else {
           renderer.status("compacting context…");
           const freed = microCompactHistory(history);
@@ -297,6 +298,7 @@ async function repl(cli: any, cfg: Config, agents: Map<string, AgentDef>, skills
         }
       }
       else if (cmd === "clear") {
+        if (running) { renderer.warn("cannot /clear while a turn is running — Ctrl-C to interrupt"); showPrompt(); return; }
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; lastContextTokens = 0; await session.init();
         await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => renderer.warn(s) });
@@ -627,6 +629,7 @@ async function runTuiRepl(cfg: Config, agents: Map<string, AgentDef>, skills: Ma
         expanded = true;
       }
       else if (cmd === "clear") {
+        if (running) { tui.warn("cannot /clear while a turn is running — Ctrl-C to interrupt"); return; }
         await runHooks(cfg.hooks, "sessionEnd", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
         history = []; session = new Session(); clearTodos(); total.prompt_tokens = 0; total.completion_tokens = 0; lastContextTokens = 0; await session.init();
         await runHooks(cfg.hooks, "sessionStart", { cwd: process.cwd(), model: cfg.provider.model, session_id: session.id }, { cwd: process.cwd(), warn: (s: string) => tui.warn(s) });
@@ -642,7 +645,8 @@ async function runTuiRepl(cfg: Config, agents: Map<string, AgentDef>, skills: Ma
         tui.status(`new session ${session.id}`);
       }
       else if (cmd === "compact") {
-        if (history.length < 2) tui.status("nothing to compact yet");
+        if (running) tui.warn("cannot /compact while a turn is running — Ctrl-C to interrupt");
+        else if (history.length < 2) tui.status("nothing to compact yet");
         else {
           tui.status("compacting context…");
           const freed = microCompactHistory(history);

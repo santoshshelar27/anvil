@@ -291,7 +291,12 @@ export async function probeModel(provider: ProviderConfig): Promise<{ model?: st
   base = base.replace(/\/$/, "");
   if (!base.endsWith("/v1")) base += "/v1";
   const headers: Record<string, string> = {};
-  if (provider.api_key) headers["authorization"] = `Bearer ${provider.api_key}`;
+  if (provider.kind === "anthropic") {
+    headers["anthropic-version"] = "2023-06-01";
+    if (provider.api_key) headers["x-api-key"] = provider.api_key;
+  } else if (provider.api_key) {
+    headers["authorization"] = `Bearer ${provider.api_key}`;
+  }
   try {
     const res = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;

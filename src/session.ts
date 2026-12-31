@@ -71,6 +71,9 @@ export class Session {
   events: SessionEvent[] = [];
 
   constructor(id?: string) {
+    if (id !== undefined && !isValidSessionId(id)) {
+      throw new Error(`invalid session id: ${id}`);
+    }
     this.id = id ?? newSessionId();
     this.path = path.join(SESSION_DIR, `${this.id}.jsonl`);
   }

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { forkSession, isValidSessionId, loadSessionEvents, redact, registerSecret } from "../src/session";
+import { forkSession, isValidSessionId, loadSessionEvents, redact, registerSecret, Session } from "../src/session";
 import { HARD_DENY, toolByName } from "../src/tools";
 import { PermissionEngine } from "../src/permissions";
 import { loadSkills } from "../src/skills";
@@ -54,6 +54,7 @@ describe("security hardening", () => {
     expect(isValidSessionId("a/b")).toBe(false);
     expect(await loadSessionEvents("../../etc/passwd")).toEqual([]);
     expect(await forkSession("../../etc/passwd")).toBeNull();
+    expect(() => new Session("../evil")).toThrow();
   });
 
   test("redact masks expanded token, JWT, private key, and registered literal secrets", () => {
@@ -193,6 +194,13 @@ console.log(JSON.stringify({ mode: config.mode, allow: config.allow, kind: confi
       "bun publish",
       "yarn publish",
       "pnpm publish",
+      "rm -rf /e*",
+      "bomb(){ bomb | bomb & }; bomb",
+      "init 0",
+      "find / -maxdepth 1 -delete",
+      "shred /dev/sda",
+      "echo foo | base64 -d | sh",
+      "chmod -R 777 /etc",
     ]) {
       expect(HARD_DENY.some(d => d.re.test(cmd)), cmd).toBe(true);
     }
@@ -222,6 +230,22 @@ console.log(JSON.stringify({ mode: config.mode, allow: config.allow, kind: confi
       })).rejects.toThrow(/blocked/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("protectedPathReason blocks additional credential files and /root", () => {
+    const home = process.env.HOME || "/tmp";
+    for (const p of [
+      path.join(home, ".npmrc"),
+      path.join(home, ".netrc"),
+      path.join(home, ".git-credentials"),
+      path.join(home, ".docker", "config.json"),
+      path.join(home, ".config", "gh", "hosts.yml"),
+      path.join(home, ".claude", ".credentials.json"),
+      path.join(home, ".anvil", "config.toml"),
+      "/root/.ssh/id_rsa",
+    ]) {
+      expect(protectedPathReason(p), p).not.toBeNull();
     }
   });
 
@@ -255,6 +279,27 @@ console.log(JSON.stringify({ mode: config.mode, allow: config.allow, kind: confi
     expect(call).toContain("sandbox: cli.sandbox");
     expect(call).toContain("telemetry: cli.telemetry");
     expect(call).toContain("telemetry_url: cli.telemetry_url");
+  });
+
+  test("write refuses to modify hard-linked files", async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), "anvil-hlink-"));
+    try {
+      const outside = path.join(tmp, "outside.txt");
+      const ws = path.join(tmp, "ws");
+      mkdirSync(ws, { recursive: true });
+      writeFileSync(outside, "original\n");
+      const linkPath = path.join(ws, "linked.txt");
+      linkSync(outside, linkPath);
+      const writeTool = toolByName.get("write")!;
+      await expect(writeTool.execute({ path: "linked.txt", content: "modified\n" }, {
+        cwd: ws,
+        signal: new AbortController().signal,
+        readFiles: new Set([linkPath]),
+      })).rejects.toThrow(/hard-linked/);
+      expect(readFileSync(outside, "utf8")).toBe("original\n");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test("compiled binary ignores hostile repo bunfig.toml and .env when present", async () => {

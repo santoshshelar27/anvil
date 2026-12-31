@@ -146,6 +146,16 @@ export function matchAllowPattern(pattern: string, tool: string, subject: string
   return globToRegex(g).test(subject) || globToRegex(g).test(toSlash(subject));
 }
 
+// Strip non-SGR escape sequences (cursor movement, screen clear, OSC 52 clipboard,
+// alt-screen switches) and C0 control chars (keeping \t and \n) from untrusted text.
+export function stripUnsafeAnsi(s: string): string {
+  return s
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "") // OSC sequences
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "") // CSI sequences
+    .replace(/\x1b[@-_]/g, "") // 2-byte escapes
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+}
+
 // --- text ---
 
 export function truncate(text: string, cap: number): string {
@@ -271,10 +281,14 @@ function protectedPathCheck(p: string): string | null {
   const home = toSlash(homedir()).toLowerCase();
   if (s.startsWith(home + "/")) {
     const rest = s.slice(home.length + 1);
-    for (const d of [".ssh/", ".aws/", ".gnupg/", ".kube/", ".config/gcloud/", ".azure/", ".anvil/"]) {
+    for (const d of [".ssh/", ".aws/", ".gnupg/", ".kube/", ".config/gcloud/", ".azure/", ".anvil/", ".docker/", ".config/gh/", ".claude/"]) {
       if (rest.startsWith(d)) return `credential directory ~/${d.replace(/\/$/, "")}`;
     }
+    for (const f of [".npmrc", ".netrc", ".git-credentials"]) {
+      if (rest === f) return `credential file ~/${f}`;
+    }
   }
+  if (/^\/root(\/|$)/.test(s)) return "root home directory";
   // /etc is a symlink to /private/etc on macOS, so both spellings name the same file.
   if (/^\/(private\/)?(etc|bin|sbin|usr|dev|proc|sys)(\/|$)/.test(s)) return "system path";
   if (/^\/(private\/)?(system|library)(\/|$)/.test(s)) return "macOS system path";
