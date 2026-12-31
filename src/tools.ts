@@ -34,7 +34,8 @@ export const HARD_DENY: Array<{ re: RegExp; why: string }> = [
   { re: /([:\w-]+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/, why: "fork bomb" },
   { re: /\b(shutdown|reboot|halt|poweroff|init\s+[06])\b/, why: "power state change" },
   // Allow optional sudo flags (e.g. -u root, -n, --) before the destructive command.
-  { re: /\bsudo\s+(?:(?:-[ugCprtU]\s+[^\s]+|-[a-zA-Z]+|--)\s+)*(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
+  // Alternatives are disjoint on the first flag token + arg so matching is linear-time (no ReDoS).
+  { re: /\bsudo\s+(?:(?:-[ugCprtU]\s+[^-\s]\S*|--|-[a-zA-Z]{2,}|-[^ugCprtU\s-])\s+)*(rm|mkfs|dd|shutdown|reboot|halt|chmod|chown)\b/, why: "sudo with a destructive command" },
   // Same option and terminator vocabulary as the rm rules above: --recursive, 0777, optional `--`,
   // and trailing `;`, `/*`, or system directories. Scoped `chmod 777 /tmp/build` stays allowed.
   { re: /\bchmod\s+(?:(?:-{1,2}[\w-]+|--)\s+)*0?777\s+(?:--\s+)?\/(?:(?:etc|bin|sbin|usr|boot|sys|dev)\b|\*|\.|\/|(?!\w)|\s|$|[;"'])/, why: "chmod 777 on /" },
